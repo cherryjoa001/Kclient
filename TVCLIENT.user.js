@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.3.1
+// @name         TVCLIENT Android Edge 7.3.3
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.3.1
-// @description  Android Edge 7.3.1 (mobile client)
+// @version      7.3.3
+// @description  Android Edge 7.3.3 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @run-at       document-start
@@ -13273,6 +13273,7 @@ const tvStartReadyRuntime=(() => {
             "Show Item Name": true,
             "Show Distance": true,
             "Show Box": true,
+            "Box Team Color": false,
             "Team Color ESP": true,
             "Behind Game UI": false,
             "Offscreen Arrows": false,
@@ -13433,6 +13434,25 @@ const tvStartReadyRuntime=(() => {
         if (/^##[0-9a-f]{6}$/i.test(value)) value = value.slice(1);
         return /^#[0-9a-f]{3,8}$/i.test(value) && [4,5,7,9].includes(value.length) ||
             globalThis.CSS?.supports?.('color', value) ? value : fallback;
+    }
+
+    getBoxTeamColor(p, id, custom, fallback) {
+        if (!p) return fallback;
+        const teams=custom?.playerTeams, colors=custom?.teamColors;
+        if(teams?.get&&colors?.get){
+            for(const key of [id,p.sessionId,p.playerId,p.id]){
+                if(key==null)continue;
+                const team=teams.get(key)??teams.get(String(key));
+                if(team==null)continue;
+                const color=this.validColor(colors.get(team)??colors.get(String(team)),null);
+                if(color)return color;
+            }
+        }
+        const native=this.validColor(p.teamColor,null);
+        if(native)return native;
+        const name=String(p.teamName??p.team??'').trim().toLowerCase();
+        const match=name.match(/^(?:team[ _-]*)?(red|blue|green|lime|yellow|cyan|aqua|pink|magenta|purple|orange|white|black|gray|grey)(?:[ _-]*team)?$/);
+        return match?this.validColor(match[1],fallback):fallback;
     }
 
     getDynamicColor(p, defaultColor, me, world, id, classifyAlly) {
@@ -13640,6 +13660,9 @@ const tvStartReadyRuntime=(() => {
             const aimableBorder=showName&&this.options[tvOccludedNameKey]===true;
             const canShowBorder=aimableBorder?aim?.__edgeNameBorderCheck?.(world,me):null;
             const showTracer = this.options["Show Tracer"] !== false, showBox = this.options["Show Box"];
+            const boxTeamColor=showBox&&this.options['Box Team Color']===true;
+            const stores=boxTeamColor?resolveGameStores():null;
+            const customTeams=stores?.get('roomState')?.activeMode==='Custom'?stores.get('customState'):null;
             const width = Math.max(1, Math.min(10, Number(this.options["Thickness (1-10)"]) || 2));
             const targetMobs = this.options["Target Bots/Mobs"], targetPlayers = this.options["Target Players"];
 
@@ -13707,7 +13730,7 @@ const tvStartReadyRuntime=(() => {
                             this.ctx.lineWidth = 3;
                             this.ctx.strokeRect(boxX, boxY, boxWidth, boxHeight);
 
-                            this.ctx.strokeStyle = tracerColor;
+                            this.ctx.strokeStyle = boxTeamColor?this.getBoxTeamColor(p,id,customTeams,tracerColor):tracerColor;
                             this.ctx.lineWidth = 1.5;
                             this.ctx.strokeRect(boxX, boxY, boxWidth, boxHeight);
                             this.ctx.restore();
@@ -17458,6 +17481,8 @@ const tvStartReadyRuntime=(() => {
             "Auto Select Block": false,
             "Block Count HUD": false,
             "Air Underfoot": false,
+            "Auto Connect": false,
+            "Connect Range (1-5)": 3,
             "Diagonal Fix": true,
             "Reserve Slots (1-5)": 5,
             "Auto Refill Reserve": true,
@@ -17486,6 +17511,9 @@ const tvStartReadyRuntime=(() => {
         this.scData = null;
         this.scFloorY = null;
         this.scRecentTargets = new Map();
+        this.scConnectPlaced = new Map();
+        this.scConnectActive = false;
+        this.scConnectPos = null;
         this.scScanTimer = null;
         this.scCtx = null;
 
@@ -18097,7 +18125,7 @@ const tvStartReadyRuntime=(() => {
         this.stopTower();
         this.scData = gw ? { gw, player: p } : null;
         this.scFloorY = null;
-        this.scRecentTargets.clear();
+        this.scRecentTargets.clear();this.resetConnect();
         this.scCtx = null;
 
         this.scPlaceSystems.fill(null);
@@ -18211,6 +18239,7 @@ const tvStartReadyRuntime=(() => {
                         try { this.stageNextBlock(ctx,choice,slot); } catch (_) {}
                     }
                     this.scRecentTargets.set(key,Date.now());
+                    if(cm.getBlock(cx,y,cz)===bid)this.noteConnectPlacement(cx,y,cz,bid,Date.now());
                     if (this.options['Air Underfoot'] !== true && this.towerCube(cm.blocks[cm.getBlock(cx,y,cz)])) this.scFloorY = y;
                     return;
                 }
@@ -18230,7 +18259,7 @@ const tvStartReadyRuntime=(() => {
         if(!bindPostPhysics(this)){
             this.stopTower();
             if(!p.isAlive||this.scTransfer&&Date.now()-this.scTransfer.sentAt>=4500)this.finishTransfer(true);
-            if(!p.isAlive){this.scFloorY=null;this.scRecentTargets.clear();}
+            if(!p.isAlive){this.scFloorY=null;this.scRecentTargets.clear();this.resetConnect();}
             this.scReserve=null;this.updateBlockHud(null,null);return;
         }
         if(this.options.Tower!==true){this.stopTower();return;}
@@ -18276,7 +18305,7 @@ const tvStartReadyRuntime=(() => {
         if (ctx.gs.layoutState !== 0 || !p.isAlive) {
             if(this.scJump)this.stopTower();
             if(!p.isAlive||this.scTransfer&&Date.now()-this.scTransfer.sentAt>=4500)this.finishTransfer(true);
-            if(!p.isAlive){this.scFloorY=null;this.scRecentTargets.clear();}
+            if(!p.isAlive){this.scFloorY=null;this.scRecentTargets.clear();this.resetConnect();}
             this.scReserve = null;
             this.updateBlockHud(null,null);
             return;
@@ -18296,6 +18325,14 @@ const tvStartReadyRuntime=(() => {
         const real = p.physicsPosComp?.lerpPosTo;
         const pos = real && [real.x,real.y,real.z].every(Number.isFinite) ? real : p.position;
         if (!pos || ![pos.x,pos.y,pos.z].every(Number.isFinite)) return;
+        const now=Date.now();
+        const connect=this.observeConnect(gw,pos,now);
+        this.scanPlacement(ctx,choice,pos,now);
+        if(connect)this.connectUnderfoot(ctx,pos,now);
+    }
+
+    scanPlacement(ctx,choice,pos,now){
+        const {gw}=ctx,p=gw.player,cm=gw.chunkManager;
         const bx = Math.floor(pos.x), by = Math.floor(pos.y)-1, bz = Math.floor(pos.z);
         const underfoot = this.options['Air Underfoot'] === true;
         const below = cm.getBlock(bx,by,bz);
@@ -18312,7 +18349,6 @@ const tvStartReadyRuntime=(() => {
             this.scFloorY = by;
         }
         let ty = this.scFloorY;
-        const now = Date.now();
         if (underfoot && !below && (!grounded || by !== ty || !this.hasSupport(cm,bx,by,bz))) {
             if (this.tryTarget(ctx,bx,by,bz,choice,now,true)) {
                 this.scFloorY = by;
@@ -18328,6 +18364,119 @@ const tvStartReadyRuntime=(() => {
         }
         const target=this.bridgeTarget(p,cm,pos,ty,this.options['Diagonal Fix'] !== false);
         if (!cm.getBlock(target.x,ty,target.z)) this.tryTarget(ctx,target.x,ty,target.z,choice,now);
+    }
+
+    resetConnect(){
+        this.scConnectPlaced.clear();
+        this.scConnectActive=false;
+        this.scConnectPos=null;
+    }
+
+    noteConnectPlacement(x,y,z,id,now){
+        if(this.options['Auto Connect']!==true)return;
+        const key=`${x}|${y}|${z}`;
+        this.scConnectPlaced.set(key,{x,y,z,id,now});
+        if(this.scConnectPlaced.size>256)this.scConnectPlaced.delete(this.scConnectPlaced.keys().next().value);
+    }
+
+    connectRange(){return Math.max(1,Math.min(5,Math.round(Number(this.options['Connect Range (1-5)'])||3)));}
+
+    connectCell(cm,x,y,z){
+        if(!cm.getChunkArrByCoords?.(x,y,z))return -1;
+        const id=cm.getBlock(x,y,z);
+        if(id===0)return 0;
+        if(!id||!this.isValidBlock(cm.blocks[id])||cm.blocks[id].replaceable)return -1;
+        // A recent local placement is not proof of an independent terrain anchor.
+        return this.scConnectPlaced.get(`${x}|${y}|${z}`)?.id===id?1:2;
+    }
+
+    observeConnect(gw,pos,now){
+        if(this.options['Auto Connect']!==true)return false;
+        const cm=gw.chunkManager,range=this.connectRange(),prev=this.scConnectPos;
+        this.scConnectPos={x:pos.x,y:pos.y,z:pos.z};
+        const near=(t,q)=>q&&Math.abs(t.x+.5-q.x)<=range+1&&
+            Math.abs(t.z+.5-q.z)<=range+1&&Math.abs(t.y+1-q.y)<=range+3;
+        for(const [key,t] of this.scConnectPlaced){
+            if(now<t.now){this.scConnectPlaced.delete(key);continue;}
+            const nearby=near(t,pos)||near(t,prev);
+            // Retain nearby local blocks, even if movement has stalled for several seconds.
+            if(!nearby&&now-t.now>4000){this.scConnectPlaced.delete(key);continue;}
+            if(!cm.getChunkArrByCoords?.(t.x,t.y,t.z))continue;
+            const id=cm.getBlock(t.x,t.y,t.z);
+            if(id===t.id)continue;
+            this.scConnectPlaced.delete(key);
+            // The lost cell may still have a neighbour. What matters is whether
+            // the *current* underfoot cell has a path to an independent anchor.
+            if(id===0&&nearby)this.scConnectActive=true;
+        }
+        return this.scConnectActive;
+    }
+
+    connectCanPlace(ctx,system,pos,choice,x,y,z){
+        const p=ctx.gw.player,cm=ctx.gw.chunkManager;
+        if(this.connectCell(cm,x,y,z)!==0||!this.canUsePlacementSystem(ctx,system)||
+            !this.towerCube(choice.def)||choice.def.gravity||choice.def.falling||!system.canPlaceBlockHere(x,y,z,choice.id))return false;
+        const height=Number(p.collision?.height)||1.8,eye=pos.y+Math.max(0,height-.18);
+        const dist=(v,a)=>v-Math.max(a,Math.min(a+1,v));
+        // Use the current physics pose, not an interpolated pose from before a correction.
+        if(y+1>pos.y+1e-6&&y<pos.y+height-1e-6&&Math.hypot(dist(pos.x,x),dist(pos.z,z))<.3)return false;
+        if(Math.hypot(dist(pos.x,x),dist(eye,y),dist(pos.z,z))>4)return false;
+        const ids=[choice.id];
+        return !system._checkMobIntersection?.(x,y,z,ids)&&!system._checkBoatIntersection?.(x,y,z,ids)&&!system._checkBodyIntersection?.(x,y,z,ids);
+    }
+
+    connectPath(ctx,system,pos,choice,x,y,z){
+        const cm=ctx.gw.chunkManager,range=this.connectRange();
+        const dirs=[[0,-1,0],[-1,0,0],[1,0,0],[0,0,-1],[0,0,1],[0,1,0]];
+        const cells=new Map(),seen=new Map();
+        const read=(a,b,c)=>{
+            const k=`${a}|${b}|${c}`;
+            if(!cells.has(k)){
+                let type=this.connectCell(cm,a,b,c);
+                if(type===0&&!this.connectCanPlace(ctx,system,pos,choice,a,b,c))type=-1;
+                cells.set(k,type);
+            }
+            return cells.get(k);
+        };
+        const initial=read(x,y,z);
+        if(initial<0)return null;
+        if(initial===2)return [];
+        const queue=[{x,y,z,depth:0,path:initial===0?[[x,y,z]]:[]}];
+        let best=null;
+        for(let i=0;i<queue.length;i++){
+            const n=queue[i];
+            if(n.depth>=range||best&&n.path.length>=best.length)continue;
+            for(const [dx,dy,dz] of dirs){
+                const a=n.x+dx,b=n.y+dy,c=n.z+dz,type=read(a,b,c);
+                if(type===2){best=n.path;if(!best.length)return [];break;}
+                if(type<0||n.depth+1>=range)continue;
+                const path=type===0?[...n.path,[a,b,c]]:n.path;
+                const key=`${a}|${b}|${c}|${n.depth+1}`;
+                if(seen.has(key)&&seen.get(key)<=path.length)continue;
+                seen.set(key,path.length);
+                queue.push({x:a,y:b,z:c,depth:n.depth+1,path});
+            }
+        }
+        return best?.slice().reverse()??null;
+    }
+
+    connectUnderfoot(ctx,pos,now){
+        const {gw}=ctx,p=gw.player,cm=gw.chunkManager,col=p.collision;
+        if(!col||col.inWater||col.isClimbing||p.seatRide||p.boatRide||p.minecartRide||p.physicsDisabled||!(p.velocity?.gravity>0)||ctx.inv?.state!==0)return;
+        const x=Math.floor(pos.x),y=Math.floor(pos.y)-1,z=Math.floor(pos.z);
+        const choice=this.getBlockChoice(ctx),system=this.getPlaceSystem(gw);
+        if(!choice||!this.canUsePlacementSystem(ctx,system)||!this.towerCube(choice.def)||choice.def.gravity||choice.def.falling)return;
+        const path=this.connectPath(ctx,system,pos,choice,x,y,z);
+        if(!path)return;
+        if(!path.length){this.scConnectActive=false;return;}
+        for(const [a,b,c] of path){
+            const current=this.getBlockChoice(ctx);
+            if(!current||!this.connectCanPlace(ctx,system,pos,current,a,b,c)||!this.hasSupport(cm,a,b,c)||
+                !this.tryTarget(ctx,a,b,c,current,now))return;
+        }
+        // Completion is checked again against the actual current grid. A later
+        // rollback re-arms recovery through observeConnect, without a time limit.
+        if(this.connectPath(ctx,system,pos,choice,x,y,z)?.length===0)this.scConnectActive=false;
     }
 
     bridgeTarget(p,cm,pos,y,diagonal=true) {
@@ -18378,6 +18527,7 @@ const tvStartReadyRuntime=(() => {
         const key = this.availableTargetKey(x,y,z,now);
         if (key === null || !this.place(ctx,x,y,z,choice)) return false;
         this.scRecentTargets.set(key, now);
+        this.noteConnectPlacement(x,y,z,choice.id,now);
         return true;
     }
 
@@ -18419,7 +18569,9 @@ const tvStartReadyRuntime=(() => {
         if(slot===null)return false;
         const key=this.availableTargetKey(x,y,z,Date.now());
         if(key===null||!this.placeFromSlot(ctx,system,x,y,z,choice,slot))return false;
-        this.scRecentTargets.set(key,Date.now());
+        const now=Date.now();
+        this.scRecentTargets.set(key,now);
+        if(this.isEnabled)this.noteConnectPlacement(x,y,z,choice.id,now);
         return true;
     }
 
@@ -18447,7 +18599,7 @@ const tvStartReadyRuntime=(() => {
         const pending=!!this.scTransfer;
         if(!pending)this.scData = null;
         this.scFloorY = null;
-        this.scRecentTargets.clear();
+        this.scRecentTargets.clear();this.resetConnect();
         this.scCtx = null;
 
         this.scPlaceSystems.fill(null);
@@ -18460,6 +18612,7 @@ const tvStartReadyRuntime=(() => {
     }
 
     onSettingUpdate() {
+        if(this.options['Auto Connect']!==true)this.resetConnect();
         this.scReserve=null;
         this.scReserveScanAt=0;
 
@@ -28132,7 +28285,7 @@ initialize(manager,context){
 
     class ClientRuntime {
         constructor() {
-            this.version = "7.3.1";
+            this.version = "7.3.3";
             this._initialized=false;
             this._renderTimer=null;
             this.init();
