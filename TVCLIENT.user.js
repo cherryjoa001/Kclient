@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.3.0
+// @name         TVCLIENT Android Edge 7.3.1
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.3.0
-// @description  Android Edge 7.3.0 (mobile client)
+// @version      7.3.1
+// @description  Android Edge 7.3.1 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @run-at       document-start
@@ -14126,6 +14126,20 @@ const tvStartReadyRuntime=(() => {
           liquids:new Map(),recover:new Map(),recoverGroup:null,rescues:new Map(),rescue:null,prefetchAt:0,
           sneakInput:null,sneakGroundedAt:null,sneakArmed:false};
 
+        function ownsClutchPose(gw){
+          return mod.isEnabled&&!!gw?.player&&gw.player.isAlive!==false&&
+            tvSameObject(state.world,gw)&&tvSameObject(state.player,gw.player);
+        }
+        function protectsRecoveryBlock(gw,x,y,z,id){
+          if(!ownsClutchPose(gw)||!(id>0))return false;
+          const key=x+'|'+y+'|'+z;
+          return (mod.options['Auto Recover Blocks']===true&&state.recover.get(key)?.id===id)||
+            (mod.options['Auto Pickup Liquid']===true&&state.liquids.get(key)?.id===id);
+        }
+        function landingSneakOwns(gw){
+          return ownsClutchPose(gw)&&!!state.sneakInput&&
+            tvSameObject(state.sneakInput,gw.player.inputs)&&tvAutoSneak.owns(gw.player.inputs);
+        }
         function releaseLandingSneak(){
           tvAutoSneak.release(mod);
           state.sneakInput=null;state.sneakGroundedAt=null;state.sneakArmed=false;
@@ -16231,7 +16245,7 @@ const tvStartReadyRuntime=(() => {
             terrainCache=previousCache;
           }
         }
-        this._clutchRuntime={scan,reset,world,loadShapes,sideRecovery,naturalLanding,shortNaturalFloor,fallSuspended,poseDiscontinuous,hasHotbarRescue(gw,inventory){return inventoryCandidates(gw,inventory).length>0;}};
+        this._clutchRuntime={scan,reset,world,loadShapes,sideRecovery,naturalLanding,shortNaturalFloor,fallSuspended,poseDiscontinuous,protectsRecoveryBlock,landingSneakOwns,hasHotbarRescue(gw,inventory){return inventoryCandidates(gw,inventory).length>0;}};
         this._clutchPhysicsHook=null;
         this._clutchChunkBinding=null;
     }
@@ -25202,13 +25216,14 @@ initialize(manager,context){
         }
         breakTargets(sys,targets,direction,now){
             const c=this.context(sys);if(!c)return [];
-            const cm=sys.chunkManager,changed=[];
+            const cm=sys.chunkManager,changed=[],clutch=h.modules.Clutch?._clutchRuntime;
             for(const [x,y,z] of targets){
                 if(!this.isEnabled||!c.p.isAlive||!tvSameObject(c.gw,sys.gameWorld)||!tvSameObject(c.p,c.gw.player)||c.gw.disposed)break;
                 try{
                     if(typeof cm.getChunkArrByCoords==='function'&&!cm.getChunkArrByCoords(x,y,z))continue;
                     const id=cm.getBlock(x,y,z),def=cm.blocks?.[id];
-                    if(!Number.isInteger(id)||id<=0||!def||this.excluded(cm,id)||!sys.canPlaceBlockHere(x,y,z,0)||
+                    if(!Number.isInteger(id)||id<=0||!def||clutch?.protectsRecoveryBlock(c.gw,x,y,z,id)||
+                        this.excluded(cm,id)||!sys.canPlaceBlockHere(x,y,z,0)||
                         (!sys.instantBlockBreaking&&(def.destruction?.durability==null||def.separatedModelName)))continue;
                     cm.setBlock(x,y,z,0,sys.sendPlaceBlockMessage,!sys.infinityBlocks);
                     if(cm.getBlock(x,y,z)===0){changed.push([x,y,z]);sys._removeTrackedBlockDestruction?.(x,y,z);}
@@ -25300,7 +25315,9 @@ initialize(manager,context){
             // Temporary contention does not reset directional delays. Only a
             // world/player change resets the session; releasing crouch drops roofs.
             if(!gw?.player?.isAlive||!tvSameObject(this._world,gw)||!tvSameObject(this._player,gw?.player))this.reset();
-            if(!gw?.player?.inputs?.crouch||this.options['Cover Above (Crouch)']!==true)this._cover.clear();
+            const landingSneak=h.modules.Clutch?._clutchRuntime?.landingSneakOwns(gw);
+            if(landingSneak||!gw?.player?.inputs?.crouch||this.options['Cover Above (Crouch)']!==true)this._cover.clear();
+            if(landingSneak)return;
             const c=this.context(sys);if(!c)return;
             const {p}=c,now=performance.now(),pos=this.position(p);
             if(!pos||this.miningBusy(c,sys,now))return;
@@ -28115,7 +28132,7 @@ initialize(manager,context){
 
     class ClientRuntime {
         constructor() {
-            this.version = "7.3.0";
+            this.version = "7.3.1";
             this._initialized=false;
             this._renderTimer=null;
             this.init();
