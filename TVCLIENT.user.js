@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.3.3
+// @name         TVCLIENT Android Edge 7.3.5
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.3.3
-// @description  Android Edge 7.3.3 (mobile client)
+// @version      7.3.5
+// @description  Android Edge 7.3.5 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @run-at       document-start
@@ -73,6 +73,48 @@ function tvStoreModuleURLs(){
         }catch(_){}
     }
     return urls;
+}
+const tvNativeReaders={ray:{value:null,pending:null,retry:0},shape:{value:null,pending:null,retry:0}};
+function tvNativeReader(kind){
+    const state=tvNativeReaders[kind];
+    if(state.value)return Promise.resolve(state.value);
+    if(state.pending)return state.pending;
+    if(performance.now()<state.retry)return Promise.resolve(null);
+    const rayPattern=/\/KeyboardSystem-[^/]+\.js$/;
+    const shapePattern=/\/VecMap-[^/]+\.js$/;
+    const urls=new Set();
+    function add(name){try{
+        const url=new URL(name,location.href);
+        if(url.origin===location.origin&&/^https?:$/.test(url.protocol)&&(rayPattern.test(url.pathname)||shapePattern.test(url.pathname)))urls.add(url.href);
+    }catch(_){}}
+    for(const url of tvStoreModuleURLs())add(url);
+    for(const entry of performance.getEntriesByType('resource'))add(entry.name);
+    const rayURLs=[...urls].filter(url=>rayPattern.test(new URL(url).pathname));
+    const matches=kind==='ray'?v=>typeof v==='function'&&Number.isFinite(v.BLOCKS_RAYCAST_FAR)&&v.BLOCKS_RAYCAST_FAR>0&&
+        ['intersectBlocksWithCamera','reinitStaticVars','setStartEndDirFromCamera','selectionReach','getExtraFarValue','setRayStart'].every(key=>typeof v[key]==='function'):
+        v=>typeof v==='function'&&typeof v.getShapesById==='function'&&typeof v.getStyle==='function'&&typeof v.onBeforePlacingStyleBlock==='function'&&!!v.styles;
+    const candidates=kind==='ray'?rayURLs:[...urls].filter(url=>shapePattern.test(new URL(url).pathname));
+    state.pending=(async()=>{
+        try{
+            for(const url of candidates){try{
+                const found=Object.values(await import(url)).find(matches);if(found)return state.value=found;
+            }catch(_){}}
+            // Recover direct native dependencies if resource history has been truncated.
+            const pattern=kind==='ray'?/["'](\.\/KeyboardSystem-[^"']+\.js)["']/g:/["'](\.\/VecMap-[^"']+\.js)["']/g;
+            const seen=new Set(candidates);
+            for(const source of rayURLs){try{
+                const response=await fetch(source,{cache:'force-cache'});if(!response.ok)continue;
+                for(const match of (await response.text()).matchAll(pattern)){
+                    const url=new URL(match[1],source);
+                    if(url.origin!==location.origin||!(kind==='ray'?rayPattern:shapePattern).test(url.pathname)||seen.has(url.href))continue;
+                    seen.add(url.href);
+                    try{const found=Object.values(await import(url.href)).find(matches);if(found)return state.value=found;}catch(_){}
+                }
+            }catch(_){}}
+            return null;
+        }finally{state.retry=performance.now()+1500;}
+    })().finally(()=>{state.pending=null;});
+    return state.pending;
 }
 function tvStoreBindingState(binding,root){
     try{
@@ -257,6 +299,11 @@ const tvShooterOwner=world=>tvKnownSystemOwner(world,'shooter');
     const inv=tvKnownSystemOwner(gw,'inventory');
     return inv?.activeSlotSelectionEnabled===false?s:null;
   }
+// The current MobileInterface uses the same hidden class for both native weapon buttons.
+function tvNativeGunButtonsVisible(){
+    const button=document.getElementById('touch-reload-gun')||document.querySelector('#touch-fire:not([data-tv-bow-owned])');
+    return button? !button.classList.contains('weapon-btn-hidden'):null;
+}
 const tvPhysicsOwner=world=>tvMovementOwner(world);
 const tvBlockOwner=(world,match)=>tvResolveSystem(world,'blocks',match);
 const tvDropOwner=(world,match)=>tvResolveSystem(world,'drops',match);
@@ -9914,14 +9961,17 @@ const initShortcuts = function initShortcuts() {
     }catch(_){return null;}
   }
   function heldCategory(world,inv){
-    if(!world||!inv||!Array.isArray(inv[1])||!Number.isInteger(inv.selectedItem))return null;
+    if(!world)return null;
+    const nativeGun=tvNativeGunButtonsVisible();
+    if(nativeGun===true)return 'gun';
+    if(!inv||!Array.isArray(inv[1])||!Number.isInteger(inv.selectedItem))return null;
     const slot=inv[1][inv.selectedItem];
     if(!slot)return null;
     const id=slot.id;
     if(id===0||slot.q===0)return 'empty';
     if(!Number.isInteger(id)||id<0)return null;
     const def=inv.items?.[id]||world.items?.[id]||world.chunkManager?.blocks?.[id];
-    if(Number.isFinite(slot.data?.ammoInMagazine)||['shooter','gun','firearm'].includes(def?.weaponType)||def?.isGun===true||def?.isFirearm===true||['gun','firearm'].includes(def?.type)||world.structuredItems?.guns?.[id]||world.structuredItems?.firearms?.[id])return 'gun';
+    if(Number.isFinite(slot.data?.ammoInMagazine)||['shooter','gun','firearm'].includes(def?.weaponType)||def?.isGun===true||def?.isFirearm===true||['gun','firearm'].includes(def?.type)||world.structuredItems?.guns?.[id]||world.structuredItems?.firearms?.[id])return nativeGun===false?null:'gun';
     if(Number(def?.bowSpeed)>0)return 'bow';
     if(!def)return null;
     if(def.itemType===3&&(def.materials?.length>0||/\b(Pickaxe|Axe|Shovel|Hoe|Rake|Fishing Rod|Shears)$/i.test(def.name||'')))return 'tool';
@@ -9941,7 +9991,32 @@ const initShortcuts = function initShortcuts() {
     const condition=readVisibility(record.visibility);
     return condition==='always'||condition==='other'&&(look.category==='other'||look.category==='block')||condition===look.category;
   }
+  let lastEquipmentLook=null,equipmentRoot=null;
+  const nativeWeaponSelector='#touch-reload-gun,#touch-fire:not([data-tv-bow-owned])';
+  const equipmentObserver=new MutationObserver(changes=>{
+    if(page.inactive())return;
+    const nativeChanged=changes.some(change=>{
+      if(change.type==='attributes')return change.target.matches?.(nativeWeaponSelector)&&
+        (change.oldValue||'').split(/\s+/).includes('weapon-btn-hidden')!==change.target.classList.contains('weapon-btn-hidden');
+      return [...change.addedNodes,...change.removedNodes].some(node=>node.nodeType===1&&
+        (node.matches?.(nativeWeaponSelector)||node.querySelector?.(nativeWeaponSelector)));
+    });
+    if(nativeChanged)updateVisibility();
+  });
+  function watchNativeEquipment(){
+    const bow=manager?.modules?.['Fast Bow'];
+    const needed=!page.inactive()&&(!!buttons.size&&!editor&&records.some(r=>r.visibility!=='always'&&hasBinding(r))||
+      !!bow?.isEnabled&&bow.mobileControls?.());
+    if(needed&&equipmentRoot?.isConnected)return;
+    const root=needed?document.querySelector('.right-mobile-interface'):null;
+    if(root===equipmentRoot)return;
+    tvResources.disconnect(equipmentObserver);equipmentRoot=root;
+    if(root)tvResources.observe(equipmentObserver,root,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:['class']});
+  }
   function updateVisibility(look=shortcutAppearance()){
+    watchNativeEquipment();
+    manager?.modules?.['Fast Bow']?.syncEquipmentFire?.();
+    lastEquipmentLook=look;
     for(const [id,b] of buttons){
       const record=recordFor(id);
       if(b.isConnected===false){
@@ -10343,6 +10418,7 @@ const initShortcuts = function initShortcuts() {
   }
   let shortcutRefreshTimer=null,shortcutRefreshPeriod=0;
   function syncShortcutRefreshTimer(){
+    watchNativeEquipment();
     const needed=!!(buttons.size||activeHolds.size||editor);
     if(!needed){lastPlayableWorld=null;wasPlayable=false;}
     const period=!needed||page.inactive()?0:!editor&&records.some(r=>r.visibility!=='always'&&hasBinding(r))?50:250;
@@ -10539,7 +10615,12 @@ const initShortcuts = function initShortcuts() {
       open(){openEditor();updateVisibility();},
       close(){if(closeEditor()===false)return false;updateVisibility();},
       changed:updateVisibility,save(){manager.saveSettings?.();},
-      extra:{hasActiveHolds(){return activeHolds.size>0;},buildExtraSettings:addShortcutPresetSettings,
+      extra:{hasActiveHolds(){return activeHolds.size>0;},refreshEquipmentVisibility(){
+        watchNativeEquipment();
+        if(!buttons.size||editor||!records.some(r=>r.visibility!=='always'&&hasBinding(r)))return;
+        const look=shortcutAppearance();
+        if(!lastEquipmentLook||look.show!==lastEquipmentLook.show||look.category!==lastEquipmentLook.category||look.enabled!==lastEquipmentLook.enabled)updateVisibility(look);
+      },buildExtraSettings:addShortcutPresetSettings,
         __tvclientOnSettingsOpen(settings){settings.__shortcutPresetRefresh?.();}}
     });
     manager.registerModule(module,{requestBoot:false});
@@ -10569,7 +10650,7 @@ const initShortcuts = function initShortcuts() {
       }finally{syncShortcutRefreshTimer();}
     }
     page.bind({visibility:syncPageState,hide:syncPageState,show:syncPageState},undefined,false);
-    tvResources.defer(()=>{releaseAllHolds();editor?.__edgeDragCleanup?.();editor?.remove();editor=null;
+    tvResources.defer(()=>{tvResources.disconnect(equipmentObserver);equipmentRoot=null;releaseAllHolds();editor?.__edgeDragCleanup?.();editor?.remove();editor=null;
       for(const b of buttons.values()){b.__edgeClearGesture?.();b.remove();}buttons.clear();});
   }
   tvWaitModuleReady((owner,menu)=>{manager=owner;gui=menu;install();},601);
@@ -12796,31 +12877,12 @@ const tvStartReadyRuntime=(() => {
         }
         resolveIndicatorShapes(session,now) {
             if(session.indicatorShapes||session.indicatorShapesLoading||now<(session.indicatorShapesRetry||0))return;
-            session.indicatorShapesRetry=now+2000;
-            // Use the game's already-loaded block-style registry, not another module's hooks.
-            const urls=tvStoreModuleURLs();
-            for(const entry of performance.getEntriesByType('resource')){
-                try{const url=new URL(entry.name,location.href);
-                    if(url.origin===location.origin&&/\/VecMap-[^/]+\.js$/.test(url.pathname))urls.add(url.href);
-                }catch(_){}
-            }
-            const candidates=[...urls].filter(url=>/\/VecMap-[^/?]+\.js(?:\?|$)/.test(url));
-            if(!candidates.length)return;
-            session.indicatorShapesLoading=true;
-            (async()=>{
-                try{
-                    for(const url of candidates){
-                        if(!this.currentSession(session)||!this.options['Path Block Indicator'])break;
-                        try{
-                            const module=await import(url);
-                            if(!this.currentSession(session))break;
-                            const reader=Object.values(module).find(v=>typeof v==='function'&&
-                                typeof v.getShapesById==='function'&&typeof v.getStyle==='function'&&v.styles);
-                            if(reader){session.indicatorShapes=reader;session.pathCheckAt=0;break;}
-                        }catch(_){}
-                    }
-                }finally{session.indicatorShapesLoading=false;}
-            })();
+            session.indicatorShapesRetry=now+2000;session.indicatorShapesLoading=true;
+            tvNativeReader('shape').then(reader=>{
+                if(reader&&this.currentSession(session)&&this.options['Path Block Indicator']){
+                    session.indicatorShapes=reader;session.pathCheckAt=0;
+                }
+            }).finally(()=>{session.indicatorShapesLoading=false;});
         }
         pathBlocked(session,from,to) {
             const cm=session.world.chunkManager,defs=session.world.structuredItems?.blocks||cm?.blocks;
@@ -14265,34 +14327,10 @@ const tvStartReadyRuntime=(() => {
         let shapeReader=null,rayReader=null,shapeLoading=false,shapeRetry=0;
         function loadShapes(){
           if(shapeReader&&rayReader||shapeLoading||now()<shapeRetry)return;
-          shapeRetry=now()+2000;
-          const urls=tvStoreModuleURLs(),resources=performance.getEntriesByType('resource');
-          for(const entry of resources){
-            try{const url=new URL(entry.name,location.href);if(url.origin===location.origin&&/\/VecMap-[^/]+\.js$/.test(url.pathname))urls.add(url.href);}catch(_){}
-          }
-          const candidates=[...urls].filter(url=>/\/VecMap-[^/?]+\.js(?:\?|$)/.test(url));
-          // Resource history may be truncated on long sessions. Recover the native dependency
-          // from the current inventory module, not from a hard-coded build hash.
-          const inventoryURLs=[...new Set([...urls,...resources.map(e=>e.name)])]
-            .filter(url=>{try{const u=new URL(url,location.href);return u.origin===location.origin&&/\/inventory-[^/]+\.js$/.test(u.pathname);}catch(_){return false;}});
-          if(!candidates.length&&!inventoryURLs.length)return;
-          shapeLoading=true;
-          (async()=>{try{
-            // Both exports come from the running game build, never a fixed hash.
-            if(!rayReader)for(const url of inventoryURLs){
-              try{const m=await import(url);rayReader=Object.values(m).find(v=>typeof v==='function'&&typeof v.selectionReach==='function'&&typeof v.getExtraFarValue==='function'&&typeof v.setRayStart==='function'&&Number.isFinite(v.BLOCKS_RAYCAST_FAR))||null;if(rayReader)break;}catch(_){}
-            }
-            if(shapeReader)return;
-            if(!candidates.length){
-              for(const url of inventoryURLs){
-                try{const response=await fetch(url,{cache:'force-cache'});if(!response.ok)continue;
-                  const text=await response.text(),match=text.match(/(?:from\s*)["'](\.\/VecMap-[^"']+\.js)["']/);
-                  if(match){candidates.push(new URL(match[1],url).href);break;}
-                }catch(_){}
-              }
-            }
-            for(const url of candidates){try{const m=await import(url);shapeReader=Object.values(m).find(v=>typeof v==='function'&&typeof v.getShapesById==='function'&&typeof v.getStyle==='function'&&typeof v.onBeforePlacingStyleBlock==='function'&&v.styles)||null;if(shapeReader)break;}catch(_){}}
-          }finally{shapeLoading=false;}})();
+          shapeRetry=now()+2000;shapeLoading=true;
+          Promise.all([rayReader||tvNativeReader('ray'),shapeReader||tvNativeReader('shape')]).then(([ray,shape])=>{
+            rayReader=ray;shapeReader=shape;
+          }).finally(()=>{shapeLoading=false;});
         }
         const SLAB_BOXES=[[[0,0,0,1,.5,1]],[[0,.5,0,1,1,1]],[[0,0,0,.5,1,1]],[[.5,0,0,1,1,1]],[[0,0,0,1,1,.5]],[[0,0,.5,1,1,1]]];
         const EMPTY_BOXES=[],CUBE_BOXES=[[0,0,0,1,1,1]],THIN_BOXES=[[0,0,0,1,1/16,1]];
@@ -19831,7 +19869,7 @@ const tvStartReadyRuntime=(() => {
   'use strict';
   const CLICK='Rapid Click',BREAK='Rapid Break',CPS='CPS (3-18)',EYE='3P Eye Ray';
   if(manager.modules[CLICK]||manager.modules[BREAK])return;
-  let reader=null,loading=false,readerURL=null,binding=null,background=false;
+  let reader=null,loading=false,binding=null,background=false;
   let activeWorld=null,activeGun=false,executingWorld=null,executingGun=false,placementAt=-Infinity,lastNativeAt=-Infinity;
   let ghostWorld=null,ghostBlock=null,ghostSession=null,ghostAction=null,ghostAt=-Infinity,ghostClock=-Infinity;
   const localFreecam=gw=>tvTouchBlockInput.localFreecam(gw);
@@ -19847,15 +19885,10 @@ const tvStartReadyRuntime=(() => {
   }
   function loadReader(){
     if(reader||loading)return;
-    const urls=new Set([...tvStoreModuleURLs(),...performance.getEntriesByType('resource').map(e=>e.name)]);
-    const url=[...urls].find(name=>typeof name==='string'&&name.startsWith(location.origin+'/')&&/\/inventory-[^/?]+\.js(?:\?|$)/.test(name));
-    if(!url||readerURL===url)return;
-    readerURL=url;loading=true;
-    import(url).then(module=>{
-      reader=Object.values(module).find(v=>typeof v==='function'&&typeof v.intersectBlocksWithCamera==='function'&&
-        typeof v.reinitStaticVars==='function'&&typeof v.setStartEndDirFromCamera==='function'&&Number.isFinite(v.BLOCKS_RAYCAST_FAR))||null;
-      loading=false;
-    },()=>{loading=false;});
+    if(tvNativeReaders.ray.value){reader=tvNativeReaders.ray.value;return;}
+    if(!tvNativeReaders.ray.pending&&performance.now()<tvNativeReaders.ray.retry)return;
+    loading=true;
+    tvNativeReader('ray').then(value=>{reader=value;}).finally(()=>{loading=false;});
   }
   // Native raycasting caches both entity and block hits for a frame. A center
   // ray must not leak its results into normal touch/aim processing in that frame.
@@ -20040,18 +20073,24 @@ const tvStartReadyRuntime=(() => {
     if(sys){loadReader();if(reader&&!binding)binding=tvHookMethod(sys,'execute',frame);}
     click.syncAttack();
   }
+  function breakOwnsInput(gw){
+    const sys=binding?.system;
+    return !!(gw?.player&&breaker.isEnabled&&reader&&sys&&tvSameObject(sys.gameWorld,gw)&&tvMethodHookLive(binding)&&
+      canMine(sys,gw)&&(sys.blockInteractionsDisabled!==true||gunOwner(gw)));
+  }
   const click={name:CLICK,category:'Movement',isEnabled:false,
     options:{'Click Button':['Left (attack)','Right (place)'],[CPS]:10,[EYE]:true},
     timer:null,owned:null,lastDown:false,lastChange:0,
     release(){if(this.owned&&this.owned.input.leftMB===true)this.owned.input.leftMB=false;this.owned=null;this.lastDown=false;},
     stopAttack(){if(this.timer!==null){tvResources.clearInterval(this.timer);this.timer=null;}this.release();},
     syncAttack(){
-      if(!this.isEnabled||right()||breaker.isEnabled||background||document.hidden||localFreecam(tvReadGameWorld())){this.stopAttack();return;}
+      const gw=tvReadGameWorld();
+      if(!this.isEnabled||right()||breakOwnsInput(gw)||background||document.hidden||localFreecam(gw)){this.stopAttack();return;}
       if(this.timer===null){this.lastChange=0;this.timer=tvResources.setInterval(()=>this.tick(),12);}
     },
     tick(){
-      if(!this.isEnabled||right()||breaker.isEnabled||background||document.hidden){this.stopAttack();return;}
       const gw=tvReadGameWorld(),inp=gw?.player?.inputs;
+      if(!this.isEnabled||right()||breakOwnsInput(gw)||background||document.hidden){this.stopAttack();return;}
       if(localFreecam(gw)){this.stopAttack();return;}
       if(!playable(gw)||typeof inp?.leftMB!=='boolean'){this.release();return;}
       if(this.owned&&!tvSameObject(this.owned.input,inp))this.release();
@@ -20082,6 +20121,7 @@ const tvStartReadyRuntime=(() => {
   const resume=()=>{background=false;sync();};
   tvResources.listen(window,'blur',suspend);
   tvResources.listen(window,'focus',resume);
+  tvResources.listen(window,'pointerdown',e=>{if(background&&e.isTrusted&&!document.hidden)resume();},{capture:true,passive:true});
   tvResources.listen(window,'pagehide',suspend);
   tvResources.listen(window,'pageshow',resume);
   tvResources.listen(document,'visibilitychange',()=>{if(document.hidden)suspend();else resume();});
@@ -24305,8 +24345,15 @@ initialize(manager,context){
             tvResources.unlisten(document,'visibilitychange',f.cancel);
             f.el.removeAttribute('data-tv-bow-fire');if(f.owned)f.el.remove();f.style.remove();this._fire=null;
         }
+        syncEquipmentFire(c){
+            if(!this.isEnabled||!this._fire&&!this.mobileControls())return;
+            if(c===undefined)c=inventoryActions.context();
+            const sys=this._hook?.system;
+            if(!sys||!tvSameObject(sys.gameWorld,c?.gw)){if(this._fire)this.clearFire();return;}
+            this.syncFire(c,sys);
+        }
         syncFire(c,sys){
-            const active=this.mobileControls()&&sys?.localPlayerBowActive&&c?.p?.isAlive&&c.gs.layoutState===0&&c.inv.state===0&&!document.hidden&&!!c.inv.items?.[c.inv[1][c.inv.selectedItem]?.id]?.bowSpeed;
+            const active=this.mobileControls()&&tvNativeGunButtonsVisible()!==true&&sys?.localPlayerBowActive&&c?.p?.isAlive&&c.gs.layoutState===0&&c.inv.state===0&&!document.hidden&&!!c.inv.items?.[c.inv[1][c.inv.selectedItem]?.id]?.bowSpeed;
             if(!active){if(this._fire)this.clearFire();return;}
             const native=document.querySelector('#touch-fire:not([data-tv-bow-owned])');
             if(this._fire&&tvSameObject(this._fire.gw,c.gw)&&this._fire.el.isConnected&&(!native||this._fire.el===native))return;
@@ -24348,7 +24395,7 @@ initialize(manager,context){
             tvResources.listen(window,'blur',cancel);tvResources.listen(window,'pagehide',cancel);tvResources.listen(document,'visibilitychange',cancel);
         }
         onEnable(){this._next=0;this.onRender();}
-        onDisable(){this.clearFire();inventoryActions.unhook(this._hook);inventoryActions.unhook(this._mineHook);this._hook=null;this._mineHook=null;this._world=null;}
+        onDisable(){this.clearFire();inventoryActions.unhook(this._hook);inventoryActions.unhook(this._mineHook);this._hook=null;this._mineHook=null;this._world=null;h?.modules?.['Shortcut Buttons']?.refreshEquipmentVisibility?.();}
         onSettingUpdate(){
             this.cancelFire();
             const sys=this._hook?.system;
@@ -24358,8 +24405,10 @@ initialize(manager,context){
             this._next=0;this.onRender();
         }
         onRender(){
-            const now=Date.now();if(now<this._next)return;this._next=now+200;
             const c=inventoryActions.context(),gw=c?.gw;
+            this.syncEquipmentFire(c);
+            h?.modules?.['Shortcut Buttons']?.refreshEquipmentVisibility?.();
+            const now=Date.now();if(now<this._next)return;this._next=now+200;
             this.syncMine(c);
             const matches=s=>tvSameObject(s?.gameWorld,gw)&&typeof s.shootArrow==='function'&&typeof s.applyPullTime==='function'&&typeof s.changeState==='function';
             const sys=tvResolveSystem(gw,'bow',matches,true);
@@ -25137,18 +25186,7 @@ initialize(manager,context){
         loadReach(){
             if(this._ray||this._loading)return;
             this._loading=true;
-            const urls=new Set([...tvStoreModuleURLs(),...performance.getEntriesByType('resource').map(e=>e.name)]);
-            (async()=>{try{
-                for(const name of urls){
-                    try{
-                        const url=new URL(name,location.href);
-                        if(url.origin!==location.origin||!/\/inventory-[^/]+\.js$/.test(url.pathname))continue;
-                        const m=await import(url.href);
-                        this._ray=Object.values(m).find(v=>typeof v==='function'&&typeof v.selectionReach==='function'&&Number.isFinite(v.BLOCKS_RAYCAST_FAR))||null;
-                        if(this._ray)break;
-                    }catch(_){}
-                }
-            }finally{this._loading=false;}})();
+            tvNativeReader('ray').then(value=>{this._ray=value;}).finally(()=>{this._loading=false;});
         }
         reachView(gw){
             const p=gw.player,pos=p.position;
@@ -25244,7 +25282,7 @@ initialize(manager,context){
             else for(const hook of hooks)tvUnhookMethod(hook);
         }
         onEnable(){this.loadReach();this.onRender();}
-        onRender(){this.syncBinding();}
+        onRender(){if(!this._ray&&(tvNativeReaders.ray.value||performance.now()>=tvNativeReaders.ray.retry))this.loadReach();this.syncBinding();}
         syncBinding(){
             if(!this.isEnabled&&!h?.modules?.Nuker?.isEnabled){this.detach();return;}
             const gw=tvReadGameWorld();
@@ -25275,25 +25313,8 @@ initialize(manager,context){
         onEnable(){this.reset();this.loadShapes();this.onRender();}
         loadShapes(){
             if(this._shapeReader||this._shapeLoading)return;
-            const urls=[...new Set([...tvStoreModuleURLs(),...performance.getEntriesByType('resource').map(e=>e.name)])];
-            const local=(url,pattern)=>{try{const u=new URL(url,location.href);return u.origin===location.origin&&pattern.test(u.pathname);}catch(_){return false;}};
-            const shapes=urls.filter(u=>local(u,/\/VecMap-[^/]+\.js$/));
-            const inventory=urls.filter(u=>local(u,/\/inventory-[^/]+\.js$/));
-            if(!shapes.length&&!inventory.length)return;
             this._shapeLoading=true;
-            (async()=>{try{
-                if(!shapes.length)for(const url of inventory){
-                    try{const r=await fetch(url,{cache:'force-cache'});if(!r.ok)continue;
-                        const m=(await r.text()).match(/(?:from\s*)["'](\.\/VecMap-[^"']+\.js)["']/);
-                        if(m){shapes.push(new URL(m[1],url).href);break;}
-                    }catch(_){}
-                }
-                for(const url of shapes){try{
-                    const mod=await import(url);
-                    this._shapeReader=Object.values(mod).find(v=>typeof v==='function'&&typeof v.getShapesById==='function'&&typeof v.getStyle==='function'&&typeof v.onBeforePlacingStyleBlock==='function'&&v.styles)||null;
-                    if(this._shapeReader)break;
-                }catch(_){}}
-            }finally{this._shapeLoading=false;}})();
+            tvNativeReader('shape').then(value=>{this._shapeReader=value;}).finally(()=>{this._shapeLoading=false;});
         }
         onDisable(){this.reset();h?.modules?.['Vein Miner']?.syncBinding();}
         mobileView(gw){
@@ -25462,6 +25483,7 @@ initialize(manager,context){
             this.breakTargets(sys,targets,'Forward',now);
         }
         onRender(){
+            if(!this._shapeReader&&(tvNativeReaders.shape.value||performance.now()>=tvNativeReaders.shape.retry))this.loadShapes();
             const vein=h?.modules?.['Vein Miner'];
             if(!vein?.isEnabled)vein?.syncBinding();
             const gw=tvReadGameWorld(),sys=tvBlockOwner(gw,s=>typeof s.canPlaceBlockHere==='function');
@@ -28285,7 +28307,7 @@ initialize(manager,context){
 
     class ClientRuntime {
         constructor() {
-            this.version = "7.3.3";
+            this.version = "7.3.5";
             this._initialized=false;
             this._renderTimer=null;
             this.init();
