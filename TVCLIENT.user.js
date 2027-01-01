@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.4.0
+// @name         TVCLIENT Android Edge 7.4.5
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.4.0
-// @description  Android Edge 7.4.0 (mobile client)
+// @version      7.4.5
+// @description  Android Edge 7.4.5 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -6502,12 +6502,12 @@
                 if (this.initialized || !this.module)
                     return;
                 const inline = this.module.inlineSliderCheckboxes || {}, inlineKeys = new Set(Object.values(inline));
-                const groups = this.module.sliderGroups || {}, groupKeys = new Set(Object.values(groups).flat());
+                const groups = this.module.optionGroups || {}, groupKeys = new Set(Object.values(groups).flat());
                 for (const key of Object.keys(this.module.options || {})) {
                     if (inlineKeys.has(key) || groupKeys.has(key))
                         continue;
                     if (groups[key]) {
-                        this.addSliderGroup(key, groups[key]);
+                        this.addOptionGroup(key, groups[key]);
                         continue;
                     }
                     const value = this.module.options[key], type = typeof value, range = key.match(/\((\d+)-(\d+)\)/);
@@ -6549,7 +6549,7 @@
                     this.initialize();
                 this.isOpen = open;
                 for (const row of this.components)
-                    row.style.display = open ? 'flex' : 'none';
+                    row.style.display = open && !row.hidden ? 'flex' : 'none';
                 this.container.style.marginBottom = open ? '5px' : '0px';
                 if (open) {
                     this.refreshOptions();
@@ -6591,12 +6591,12 @@
                 row.appendChild(node);
                 tvMountSettingRow(this, row);
             }
-            addModeCycler(key) {
-                const row = this.createOptionRow(key), node = document.createElement('div');
+            addModeCycler(key, displayKey = key, onRefresh) {
+                const row = this.createOptionRow(displayKey), node = document.createElement('div');
                 row.style.flexWrap = 'nowrap';
                 row.firstChild.style.cssText = tvControlStyles.listLabel + 'flex:1 1 0!important;';
                 node.style.cssText = tvControlStyles.modeCycler;
-                const refresh = () => { node.textContent = this.module.options[key]?.[0] ?? ''; };
+                const refresh = () => { node.textContent = this.module.options[key]?.[0] ?? ''; onRefresh?.(); };
                 node.addEventListener('click', () => {
                     const values = this.module.options[key];
                     if (!Array.isArray(values) || values.length < 2)
@@ -6609,8 +6609,9 @@
                 this.bindOption(key, node, refresh);
                 refresh();
                 this.appendOptionRow(row, node);
+                return row;
             }
-            addSliderGroup(key, keys) {
+            addOptionGroup(key, keys) {
                 const title = tvOptionLabel(this.module.name, key), row = this.createOptionRow(title), children = [];
                 const label = row.firstChild;
                 let expanded = false;
@@ -6621,20 +6622,24 @@
                 const refresh = () => {
                     label.textContent = (expanded ? '▾ ' : '▸ ') + title;
                     label.setAttribute('aria-expanded', String(expanded));
-                    for (const child of children) {
-                        child.hidden = !expanded;
-                        child.style.display = this.isOpen && expanded ? 'flex' : 'none';
+                    for (const [childKey, child] of children) {
+                        const visible = expanded && this.module.optionGroupChildVisible?.(key, childKey) !== false;
+                        child.hidden = !visible;
+                        child.style.display = this.isOpen && visible ? 'flex' : 'none';
                     }
                 };
                 tvBindSettingActivation(label, () => { expanded = !expanded; refresh(); }, true);
                 this.appendOptionRow(row, this.createOptionCheckbox(key, refresh));
                 for (const childKey of keys) {
-                    const range = childKey.match(/\((\d+)-(\d+)\)/);
-                    if (!range)
+                    const range = childKey.match(/\((\d+)-(\d+)\)/), displayKey = childKey.slice(key.length + 1);
+                    const value = this.module.options[childKey];
+                    const child = Array.isArray(value) ? this.addModeCycler(childKey, displayKey, refresh) :
+                        typeof value === 'boolean' ? this.addCheckbox(childKey, displayKey) :
+                            range ? this.addSlider(childKey, Number(range[1]), Number(range[2]), null, displayKey) : null;
+                    if (!child)
                         continue;
-                    const child = this.addSlider(childKey, Number(range[1]), Number(range[2]), null, childKey.slice(key.length + 1));
                     child.style.paddingLeft = '10px';
-                    children.push(child);
+                    children.push([childKey, child]);
                 }
                 refresh();
             }
@@ -6724,8 +6729,10 @@
                 refresh();
                 return node;
             }
-            addCheckbox(key) {
-                this.appendOptionRow(this.createOptionRow(tvOptionLabel(this.module.name, key)), this.createOptionCheckbox(key));
+            addCheckbox(key, displayKey = key) {
+                const row = this.createOptionRow(tvOptionLabel(this.module.name, displayKey));
+                this.appendOptionRow(row, this.createOptionCheckbox(key));
+                return row;
             }
             addColorPicker(key) {
                 const row = this.createOptionRow(key), input = document.createElement('input');
@@ -26589,7 +26596,7 @@
                         'Lava Current': false, 'Lava Current Strength (0-100)': 100,
                         'Hunger': false, 'ADS': false
                     });
-                    this.sliderGroups = Object.fromEntries(['Water', 'Lava'].map(type => [type, ['Horizontal', 'Upward', 'Downward'].map(axis => type + ' ' + axis + ' Strength (0-100)')]));
+                    this.optionGroups = Object.fromEntries(['Water', 'Lava'].map(type => [type, ['Horizontal', 'Upward', 'Downward'].map(axis => type + ' ' + axis + ' Strength (0-100)')]));
                     this._slowRuntime = this.createSlowRuntime();
                 }
                 strength(key, axis) {
@@ -35487,7 +35494,12 @@
                 constructor() {
                     super('Nuker', 'Misc', {
                         'Break Forward': true, 'Break Down (Crouch)': false, 'Break Up (Jump)': false,
-                        'Ignore Ores': true, 'Ignore Logs': true, 'Anti Stuck': false, 'Range': 5, 'Delay Forward': 200,
+                        'Ignore Ores': true, 'Ignore Logs': true,
+                        'Anti Stuck': false, 'Anti Stuck Delay (20-1000)': 150, 'Anti Stuck Upper': true, 'Anti Stuck Lower': true,
+                        'Anti Restore': false, 'Anti Restore Mode': ['Forward', 'All'], 'Anti Restore Delay (20-1000)': 150,
+                        'Anti Restore Upper': true, 'Anti Restore Upper Range (1-5)': 1,
+                        'Anti Restore Lower': true, 'Anti Restore Lower Range (1-5)': 1,
+                        'Range': 5, 'Delay Forward': 200,
                         'Delay Down': 500, 'Delay Up': 500, 'Cover Above (Crouch)': false,
                         'Delay Cover': 100, 'Auto Select Block': true, 'Auto Disable': false
                     });
@@ -35496,6 +35508,12 @@
                     this._next = {};
                     this._miningAt = -Infinity;
                     this._cover = new Map();
+                    this._recentBreaks = new Map();
+                    this._restoreCursor = 0;
+                    this.optionGroups = {
+                        'Anti Stuck': ['Anti Stuck Delay (20-1000)', 'Anti Stuck Upper', 'Anti Stuck Lower'],
+                        'Anti Restore': ['Anti Restore Mode', 'Anti Restore Delay (20-1000)', 'Anti Restore Upper', 'Anti Restore Upper Range (1-5)', 'Anti Restore Lower', 'Anti Restore Lower Range (1-5)']
+                    };
                 }
                 reset() {
                     this._world = null;
@@ -35503,10 +35521,20 @@
                     this._next = {};
                     this._miningAt = -Infinity;
                     this._cover.clear();
+                    this._recentBreaks.clear();
+                    this._restoreCursor = 0;
+                }
+                optionGroupChildVisible(group, key) {
+                    return group !== 'Anti Restore' || key === 'Anti Restore Mode' || key === 'Anti Restore Delay (20-1000)' || this.options['Anti Restore Mode'][0] !== 'All';
                 }
                 onSettingUpdate() {
                     if (this.options['Anti Stuck'] !== true)
                         delete this._next['Anti Stuck'];
+                    if (this.options['Anti Restore'] !== true) {
+                        delete this._next['Anti Restore'];
+                        this._recentBreaks.clear();
+                        this._restoreCursor = 0;
+                    }
                 }
                 onEnable() { this.reset(); this.loadShapes(); this.onRender(); }
                 loadShapes() {
@@ -35543,8 +35571,9 @@
                 }
                 due(direction, now) { return now >= (this._next[direction] || 0); }
                 mark(direction, now) {
-                    const ms = Number(this.options['Delay ' + direction]);
-                    const fallback = direction === 'Forward' ? 200 : direction === 'Cover' ? 100 : 500;
+                    const recovery = direction === 'Anti Restore' || direction === 'Anti Stuck';
+                    const ms = Number(this.options[recovery ? direction + ' Delay (20-1000)' : 'Delay ' + direction]);
+                    const fallback = recovery ? 150 : direction === 'Forward' ? 200 : direction === 'Cover' ? 100 : 500;
                     this._next[direction] = now + (Number.isFinite(ms) ? Math.max(20, ms) : fallback);
                 }
                 position(p) {
@@ -35610,28 +35639,97 @@
                     // unclassified block in the absence of known support geometry.
                     return targets.length ? targets : [[cx, base - 1, cz]];
                 }
-                recoverStuck(sys, pos, now) {
-                    if (this.options['Anti Stuck'] !== true || !this.due('Anti Stuck', now))
+                pruneRecentBreaks(now) {
+                    for (const [key, expires] of this._recentBreaks) {
+                        if (expires > now && this._recentBreaks.size <= 512)
+                            break;
+                        this._recentBreaks.delete(key);
+                    }
+                }
+                rememberBreak(x, y, z, now) {
+                    const key = x + '|' + y + '|' + z;
+                    this._recentBreaks.delete(key);
+                    this._recentBreaks.set(key, now + 3000);
+                    this.pruneRecentBreaks(now);
+                }
+                recoverColumns(sys, pos, direction, now, sx = 0, sz = 0) {
+                    if (!this.due(direction, now))
                         return;
-                    const cm = sys.chunkManager, x = Math.floor(pos.x), y = Math.floor(pos.y + .006), z = Math.floor(pos.z);
-                    const targets = [];
-                    for (let level = y; level <= y + 1; level++) {
-                        if (typeof cm.getChunkArrByCoords === 'function' && !cm.getChunkArrByCoords(x, level, z))
+                    const cm = sys.chunkManager, y = Math.floor(pos.y + .006), restore = direction === 'Anti Restore', targets = [];
+                    const x = Math.floor(pos.x), z = Math.floor(pos.z);
+                    for (let offset = 0; offset <= 1; offset++) {
+                        const key = direction + (offset ? ' Upper' : ' Lower');
+                        if (this.options[key] !== true)
                             continue;
-                        const id = cm.getBlock(x, level, z), def = cm.blocks?.[id];
-                        if (!id || !def || def.physTransp)
-                            continue;
-                        if (level === y) {
-                            const boxes = this.boxes(cm, id);
-                            if (boxes.length && boxes.every(box => level + box[4] <= pos.y + .006))
+                        const level = y + offset;
+                        const range = restore ? Math.max(1, Math.min(5, Math.trunc(this.options[key + ' Range (1-5)']) || 1)) : 1;
+                        for (let i = 1; i <= range; i++) {
+                            const bx = x + sx * i, bz = z + sz * i;
+                            if (restore && !(this._recentBreaks.get(bx + '|' + level + '|' + bz) > now))
                                 continue;
+                            if (typeof cm.getChunkArrByCoords === 'function' && !cm.getChunkArrByCoords(bx, level, bz))
+                                continue;
+                            const id = cm.getBlock(bx, level, bz), def = cm.blocks?.[id];
+                            if (!id || !def || def.physTransp)
+                                continue;
+                            if (!restore && offset === 0) {
+                                const boxes = this.boxes(cm, id);
+                                if (boxes.length && boxes.every(box => level + box[4] <= pos.y + .006))
+                                    continue;
+                            }
+                            targets.push([bx, level, bz]);
                         }
-                        targets.push([x, level, z]);
                     }
                     if (!targets.length)
                         return;
-                    this._next['Anti Stuck'] = now + 150;
-                    this.breakTargets(sys, targets, 'Anti Stuck', now);
+                    this.mark(direction, now);
+                    this.breakTargets(sys, targets, direction, now);
+                }
+                recoverStuck(sys, pos, now) {
+                    if (this.options['Anti Stuck'] === true)
+                        this.recoverColumns(sys, pos, 'Anti Stuck', now);
+                }
+                recoverRestore(sys, pos, yaw, now) {
+                    if (this.options['Anti Restore'] !== true || !this._recentBreaks.size)
+                        return;
+                    this.pruneRecentBreaks(now);
+                    if (!this._recentBreaks.size)
+                        return;
+                    if (this.options['Anti Restore Mode'][0] === 'All') {
+                        this.recoverAll(sys, now);
+                        return;
+                    }
+                    if (!Number.isFinite(yaw))
+                        return;
+                    const dx = -Math.sin(yaw), dz = -Math.cos(yaw), alongX = Math.abs(dx) > Math.abs(dz);
+                    this.recoverColumns(sys, pos, 'Anti Restore', now, alongX ? Math.sign(dx) : 0, alongX ? 0 : Math.sign(dz));
+                }
+                recoverAll(sys, now) {
+                    const direction = 'Anti Restore';
+                    if (!this.due(direction, now))
+                        return;
+                    const cm = sys.chunkManager, gw = sys.gameWorld, vein = tvReadyManager.modules['Vein Miner'];
+                    const eye = vein?.reachView(gw);
+                    if (!eye)
+                        return;
+                    const keys = [...this._recentBreaks.keys()], targets = [], count = keys.length;
+                    if (!count)
+                        return;
+                    const start = this._restoreCursor % count;
+                    let visited = 0;
+                    while (visited < count && targets.length < 4) {
+                        const xyz = keys[(start + visited++) % count].split('|').map(Number);
+                        if (!vein.point(gw, ...xyz, eye))
+                            continue;
+                        const id = vein.read(cm, ...xyz);
+                        if (!(id > 0) || this.excluded(cm, id))
+                            continue;
+                        targets.push(xyz);
+                    }
+                    this._restoreCursor = (start + visited) % count;
+                    this.mark(direction, now);
+                    if (targets.length)
+                        this.breakTargets(sys, targets, direction, now);
                 }
                 breakTargets(sys, targets, direction, now) {
                     const c = this.context(sys);
@@ -35652,13 +35750,15 @@
                             cm.setBlock(x, y, z, 0, sys.sendPlaceBlockMessage, !sys.infinityBlocks);
                             if (cm.getBlock(x, y, z) === 0) {
                                 changed.push([x, y, z]);
+                                if (direction !== 'Anti Restore' && this.options['Anti Restore'] === true)
+                                    this.rememberBreak(x, y, z, now);
                                 sys._removeTrackedBlockDestruction?.(x, y, z);
                             }
                         }
                         catch (_) { }
                     }
                     if (changed.length) {
-                        if (direction !== 'Anti Stuck')
+                        if (direction !== 'Anti Stuck' && direction !== 'Anti Restore')
                             this.mark(direction, now);
                         if (direction === 'Down' && this.options['Cover Above (Crouch)'] === true) {
                             for (const xyz of changed)
@@ -35751,6 +35851,9 @@
                     // including a native tap-release break (the owning touch may already be gone).
                     const now = performance.now();
                     this._miningAt = now;
+                    const xyz = hit?.blockXYZ;
+                    if (removed && this.options['Anti Restore'] === true && xyz?.length === 3 && xyz.every(Number.isInteger))
+                        this.rememberBreak(...xyz, now);
                     if (!removed || this.options['Break Forward'] !== true || this.excluded(sys.chunkManager, id) || !this.due('Forward', now))
                         return;
                     const p = c.p, pos = p.position, rot = p.rotation;
@@ -35763,12 +35866,20 @@
                     const sy = ay > ax && ay > az ? Math.sign(dy) : 0;
                     const sz = sx || sy ? 0 : Math.sign(dz);
                     const reach = Math.max(1, Math.min(64, parseInt(this.options.Range, 10) || 5)), targets = [];
-                    for (let i = 1; i <= reach; i++) {
-                        const x = px + sx * i, z = pz + sz * i;
-                        if (sy)
-                            targets.push([x, headY + sy * i, z]);
-                        else
-                            targets.push([x, py, z], [x, Math.floor(pos.y + 1), z]);
+                    if (sy) {
+                        for (let i = 1; i <= reach; i++)
+                            targets.push([px, headY + sy * i, pz]);
+                    }
+                    else {
+                        if (xyz?.length !== 3 || !xyz.every(Number.isInteger))
+                            return;
+                        const [bx, by, bz] = xyz, otherY = by === py ? by + 1 : by - 1;
+                        for (let i = 0; i < reach; i++) {
+                            const x = bx + sx * i, z = bz + sz * i;
+                            targets.push([x, otherY, z]);
+                            if (i)
+                                targets.push([x, by, z]);
+                        }
                     }
                     this.breakTargets(sys, targets, 'Forward', now);
                 }
@@ -35776,8 +35887,12 @@
                     if (!this._shapeReader && (tvNativeReaders.shape.value || performance.now() >= tvNativeReaders.shape.retry))
                         this.loadShapes();
                     const vein = tvReadyManager?.modules?.['Vein Miner'];
-                    if (!vein?.isEnabled)
+                    if (!vein?.isEnabled) {
                         vein?.syncBinding();
+                        if (this.options['Anti Restore'] === true && this.options['Anti Restore Mode'][0] === 'All' &&
+                            !vein?._ray && (tvNativeReaders.ray.value || performance.now() >= tvNativeReaders.ray.retry))
+                            vein?.loadReach();
+                    }
                     const gw = tvReadGameWorld(), sys = tvBlockOwner(gw, s => typeof s.canPlaceBlockHere === 'function');
                     // Temporary contention does not reset directional delays. Only a
                     // world/player change resets the session; releasing crouch drops roofs.
@@ -35795,6 +35910,8 @@
                     if (!pos)
                         return;
                     this.recoverStuck(sys, pos, now);
+                    if (this.isEnabled)
+                        this.recoverRestore(sys, pos, p.rotation?.y, now);
                     if (!this.isEnabled || this.miningBusy(c, sys, now))
                         return;
                     const x = Math.floor(pos.x), y = Math.floor(pos.y + .006), z = Math.floor(pos.z);
@@ -39590,7 +39707,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.4.0";
+                    this.version = "7.4.5";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
