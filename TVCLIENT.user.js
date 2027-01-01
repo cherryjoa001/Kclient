@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.3.30
+// @name         TVCLIENT Android Edge 7.4.0
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.3.30
-// @description  Android Edge 7.3.30 (mobile client)
+// @version      7.4.0
+// @description  Android Edge 7.4.0 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -10332,13 +10332,9 @@
                 const stable = c => !/^(?:active|selected|open|hidden|visible|hover|focus|disabled|enabled|enter|leave|v-|is-)/i.test(c);
                 if (!signature.id && String(signature.identity).includes(':nth-of-type(')) {
                     const classes = (signature.classes || []).filter(stable), parents = (signature.parentClasses || []).filter(stable);
-                    if (classes.length && !classes.some(c => el.classList.contains(c)))
-                        return false;
-                    if (parents.length && !parents.some(c => el.parentElement?.classList.contains(c)))
+                    if (!classes.every(c => el.classList.contains(c)) || !parents.every(c => el.parentElement?.classList.contains(c)))
                         return false;
                     if (signature.parentTag && el.parentElement?.tagName.toLowerCase() !== signature.parentTag)
-                        return false;
-                    if (signature.componentScopes?.length && !signature.componentScopes.every(attr => el.hasAttribute(attr)))
                         return false;
                     const peers = [...el.parentElement.children].filter(peer => peer !== el && peer.tagName === el.tagName && classes.every(c => peer.classList.contains(c)) && groupShell(peer) && structuralGroupNodes(peer, 1).length);
                     if (peers.length)
@@ -10641,8 +10637,7 @@
                     ...(Array.isArray(members) ? { scriptMembers: members } : {}),
                     classes: [...el.classList].slice(0, 8),
                     parentTag: el.parentElement?.tagName.toLowerCase() || '',
-                    parentClasses: [...(el.parentElement?.classList || [])].slice(0, 8),
-                    ...(!identity && !el.id ? { componentScopes: el.getAttributeNames().filter(n => /^data-v-[a-f0-9]{6,16}$/i.test(n)).sort() } : {}) };
+                    parentClasses: [...(el.parentElement?.classList || [])].slice(0, 8) };
             }
             function matchesSignature(el, signature, scope) {
                 if (!signature)
@@ -10682,8 +10677,7 @@
                     if (scope === 'global')
                         return true;
                 }
-                const scopes = signature.componentScopes;
-                if (Array.isArray(scopes) && scopes.length && !scopes.every(attr => el.hasAttribute(attr)))
+                if (!signature.id && signature.parentTag && el.parentElement?.tagName.toLowerCase() !== signature.parentTag)
                     return false;
                 const classes = signature.classes || [];
                 const stable = c => !/^(?:active|selected|open|hidden|visible|hover|focus|disabled|enabled|enter|leave|v-|is-)/i.test(c);
@@ -35493,7 +35487,7 @@
                 constructor() {
                     super('Nuker', 'Misc', {
                         'Break Forward': true, 'Break Down (Crouch)': false, 'Break Up (Jump)': false,
-                        'Ignore Ores': true, 'Ignore Logs': true, 'Range': 5, 'Delay Forward': 200,
+                        'Ignore Ores': true, 'Ignore Logs': true, 'Anti Stuck': false, 'Range': 5, 'Delay Forward': 200,
                         'Delay Down': 500, 'Delay Up': 500, 'Cover Above (Crouch)': false,
                         'Delay Cover': 100, 'Auto Select Block': true, 'Auto Disable': false
                     });
@@ -35503,7 +35497,17 @@
                     this._miningAt = -Infinity;
                     this._cover = new Map();
                 }
-                reset() { this._world = null; this._player = null; this._next = {}; this._miningAt = -Infinity; this._cover = new Map(); }
+                reset() {
+                    this._world = null;
+                    this._player = null;
+                    this._next = {};
+                    this._miningAt = -Infinity;
+                    this._cover.clear();
+                }
+                onSettingUpdate() {
+                    if (this.options['Anti Stuck'] !== true)
+                        delete this._next['Anti Stuck'];
+                }
                 onEnable() { this.reset(); this.loadShapes(); this.onRender(); }
                 loadShapes() {
                     if (this._shapeReader || this._shapeLoading)
@@ -35606,6 +35610,29 @@
                     // unclassified block in the absence of known support geometry.
                     return targets.length ? targets : [[cx, base - 1, cz]];
                 }
+                recoverStuck(sys, pos, now) {
+                    if (this.options['Anti Stuck'] !== true || !this.due('Anti Stuck', now))
+                        return;
+                    const cm = sys.chunkManager, x = Math.floor(pos.x), y = Math.floor(pos.y + .006), z = Math.floor(pos.z);
+                    const targets = [];
+                    for (let level = y; level <= y + 1; level++) {
+                        if (typeof cm.getChunkArrByCoords === 'function' && !cm.getChunkArrByCoords(x, level, z))
+                            continue;
+                        const id = cm.getBlock(x, level, z), def = cm.blocks?.[id];
+                        if (!id || !def || def.physTransp)
+                            continue;
+                        if (level === y) {
+                            const boxes = this.boxes(cm, id);
+                            if (boxes.length && boxes.every(box => level + box[4] <= pos.y + .006))
+                                continue;
+                        }
+                        targets.push([x, level, z]);
+                    }
+                    if (!targets.length)
+                        return;
+                    this._next['Anti Stuck'] = now + 150;
+                    this.breakTargets(sys, targets, 'Anti Stuck', now);
+                }
                 breakTargets(sys, targets, direction, now) {
                     const c = this.context(sys);
                     if (!c)
@@ -35631,7 +35658,8 @@
                         catch (_) { }
                     }
                     if (changed.length) {
-                        this.mark(direction, now);
+                        if (direction !== 'Anti Stuck')
+                            this.mark(direction, now);
                         if (direction === 'Down' && this.options['Cover Above (Crouch)'] === true) {
                             for (const xyz of changed)
                                 this._cover.set(xyz.join('|'), xyz);
@@ -35764,7 +35792,10 @@
                     if (!c)
                         return;
                     const { p } = c, now = performance.now(), pos = this.position(p);
-                    if (!pos || this.miningBusy(c, sys, now))
+                    if (!pos)
+                        return;
+                    this.recoverStuck(sys, pos, now);
+                    if (!this.isEnabled || this.miningBusy(c, sys, now))
                         return;
                     const x = Math.floor(pos.x), y = Math.floor(pos.y + .006), z = Math.floor(pos.z);
                     if (this.options['Break Down (Crouch)'] === true && p.inputs?.crouch) {
@@ -39559,7 +39590,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.3.30";
+                    this.version = "7.4.0";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
