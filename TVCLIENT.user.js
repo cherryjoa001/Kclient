@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.4.5
+// @name         TVCLIENT Android Edge 7.4.7
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.4.5
-// @description  Android Edge 7.4.5 (mobile client)
+// @version      7.4.7
+// @description  Android Edge 7.4.7 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -261,6 +261,23 @@
     catch (_) {
         return null;
     } }
+    function tvWorldInitialReady(world) {
+        const chunks = world?.chunkManager;
+        return !!world?.player?.position && !!chunks && world.disposed !== true && chunks.disposed !== true &&
+            chunks.workersInited !== false && chunks.initialLoadCompleted !== false;
+    }
+    function tvReadInitialWorld() {
+        const world = tvReadGameWorld();
+        return tvWorldInitialReady(world) ? world : null;
+    }
+    function tvPlayableWorld(state) {
+        const world = state?.gameWorld;
+        return world?.player?.position && world.chunkManager &&
+            (state.layoutState === undefined || state.layoutState === 0) ? world : null;
+    }
+    function tvReadPlayableWorld() {
+        return tvPlayableWorld(tvReadGameState());
+    }
     function tvCurrentRoute() { return tvStoreBinding?.app?.config?.globalProperties?.$router?.currentRoute?.value; }
     function tvIsMatchRoute(route = tvCurrentRoute()) {
         if (route?.matched?.length)
@@ -6941,6 +6958,7 @@
 
         // ===== Ready UI module =====
         var ModClickGUI = class extends tvModuleBase {
+            activationContext() { return this.__edgeMenuReady ? this : null; }
             constructor() {
                 super("ClickGUI", "Visual", {
                     "Accent Color 1": "#00bfff",
@@ -13744,7 +13762,7 @@
                         manager?.saveSettings?.();
                     }
                     catch (_) { } },
-                    extra: { buildExtraSettings: addResetSettings,
+                    extra: { activationContext: () => tvHudLayout.liveMount(), buildExtraSettings: addResetSettings,
                         __tvclientOnSettingsOpen(settings) { settings.__hudPresetRefresh?.(); } }
                 });
                 manager.registerModule(mod);
@@ -15536,7 +15554,7 @@
         };
         const optionKeys = ['자유 카메라 감도 (1-100)', '총 정조준 감도 (1-100)'];
         const options = { [optionKeys[0]]: 45, [optionKeys[1]]: 45 };
-        const mod = { name: NAME, category: 'Visual', options, isEnabled: false,
+        const mod = { name: NAME, category: 'Visual', options, isEnabled: false, requiresInitialWorld: true,
             _begin() {
                 if (listener)
                     return;
@@ -15549,7 +15567,7 @@
                         return;
                     }
                     const gs = state(), world = gs?.gameWorld, me = world?.player, rotation = me?.rotation;
-                    if (!rotation || me.isAlive === false || (gs.layoutState !== undefined && gs.layoutState !== 0) ||
+                    if (!tvWorldInitialReady(world) || !rotation || me.isAlive === false || (gs.layoutState !== undefined && gs.layoutState !== 0) ||
                         !Number.isFinite(rotation.x) || !Number.isFinite(rotation.y)) {
                         reset();
                         return;
@@ -15677,7 +15695,7 @@
                     return;
                 }
                 const gs = state(), me = gs?.gameWorld?.player, r = me?.rotation;
-                if (!r || me.isAlive === false || (gs.layoutState !== undefined && gs.layoutState !== 0) ||
+                if (!tvWorldInitialReady(gs?.gameWorld) || !r || me.isAlive === false || (gs.layoutState !== undefined && gs.layoutState !== 0) ||
                     gui?.isEnabled || document.hidden || !Number.isFinite(r.x) || !Number.isFinite(r.y) ||
                     !tvSameObject(sampleWorld, gs.gameWorld) || !tvSameObject(samplePlayer, me) || !tvSameObject(sampleRotation, r)) {
                     reset();
@@ -17801,6 +17819,7 @@
         function createVisual() {
             // ===== Visual modules =====
             var ModBetterCam = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("BetterCam", "Visual");
                     this.desc = "Remove the app camera shake effect during branding sequences and transitions.";
@@ -17819,16 +17838,7 @@
                 }
 
                 getGw() {
-                    try {
-                        const stores = resolveGameStores();
-                        if (!stores)
-                            return null;
-                        const gs = stores.get('gameState');
-                        return gs && gs.gameWorld ? gs.gameWorld : null;
-                    }
-                    catch (err) {
-                        return null;
-                    }
+                    return tvReadInitialWorld();
                 }
 
                 applyNHC(gw) {
@@ -17937,12 +17947,12 @@
             };
 
             var ModNoFog = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("NoFog", "Visual", null);
                     this._fogRuntime = this.createFogRuntime();
                 }
                 createFogRuntime() {
-                    const world = tvReadGameWorld;
                     const now = () => performance.now();
                     const fogUniformValues = {
                         fogDensity: 0, u_fogDensity: 0, uFogDensity: 0,
@@ -18083,8 +18093,8 @@
                     }
                     return {
                         enable() { restore(); this.render(); },
-                        render() {
-                            const gw = world(), scene = tvSceneWithChildren(gw), t = now();
+                        render(gw = tvReadInitialWorld()) {
+                            const scene = tvSceneWithChildren(gw), t = now();
                             if (!scene) {
                                 if (sceneRef)
                                     restore();
@@ -18125,10 +18135,12 @@
                 }
                 onEnable() { this._fogRuntime.enable(); }
                 onRender() { this._fogRuntime.render(); }
+                onWorldLoading() { this._fogRuntime.render(null); }
                 onDisable() { this._fogRuntime.disable(); }
             };
 
             var ModChams = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("Chams", "Visual", null); this._chamsRuntime = this.createChamsRuntime(); }
                 createChamsRuntime() {
                     const mod = this;
@@ -18359,6 +18371,7 @@
             };
 
             var ModBlockOutline = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("BlockOutline", "Visual", { "Outline Color": "#ff0000", "Show Block Name": true }); this._outline = null; this._nameHud = null; }
                 get selectedBlockMesh() {
                     try {
@@ -18460,6 +18473,7 @@
             };
 
             var ModFreecam = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Freecam", "Visual", {
                         "3rd person": true,
@@ -19000,6 +19014,7 @@
             };
 
             var ModXray = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("Xraypatch:(", "Visual", null); this._xrayState = null; }
                 getItemByName(e, world = tvGameAccess.gameWorld) { return Object.values(world.items).find(t => t.name == e); }
                 blocksToXray = ["Dirt", "Cobblestone", "Stone"];
@@ -19064,6 +19079,7 @@
             };
 
             var ModFullbright = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Fullbright", "Visual");
                     this.desc = "Makes the world fully bright using Gamma.";
@@ -19071,7 +19087,6 @@
                 }
                 createLightingRuntime() {
                     const mod = this;
-                    const getGameWorld = tvReadGameWorld;
                     const SCAN_PER_FRAME = 260, RESCAN_MS = 2400, MAX_UNIFORMS = 1200;
                     const FALLBACK_FILTER = 'brightness(1.75) contrast(0.93) saturate(1.06)';
                     let raf = 0, world = null, scene = null, queue = [], seen = new WeakSet();
@@ -19319,7 +19334,8 @@
                         frames++;
                         if (!world || now - lastWorldCheck >= 500) {
                             lastWorldCheck = now;
-                            const current = getGameWorld(), currentScene = tvSceneWithChildren(current);
+                            const current = tvReadInitialWorld();
+                            const currentScene = tvSceneWithChildren(current);
                             if (!tvSameObject(current, world) || currentScene !== scene) {
                                 reset();
                                 world = current;
@@ -19352,6 +19368,7 @@
             const { tvEspFrames, updateEspCanvasLayer, destroyEspCanvas, espLabelGeometry, espDrawLabel, createEspCanvas, espBehindUiVisible } = tvCreateEspServices();
 
             var ModTracers = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Tracers", "Visual");
                     this.desc = "Player/Mob tracers with optional dropped item tracing (mobile-safe)";
@@ -20102,7 +20119,8 @@
                     clearPostPhysics();
             }
             function activePhysics(gs, p = gs?.gameWorld?.player) {
-                return !!p?.isAlive && gs.layoutState === 0 && !p.physicsDisabled && !p.seatRide && !p.boatRide;
+                return !!p?.isAlive && gs.layoutState === 0 && tvWorldInitialReady(gs.gameWorld) &&
+                    !p.physicsDisabled && !p.seatRide && !p.boatRide;
             }
             function bindPostPhysics(mod, gs = tvReadGameState()) {
                 const gw = gs?.gameWorld, p = gw?.player, emitter = gw?.eventEmitter;
@@ -20144,6 +20162,7 @@
             tvResources.defer(clearPostPhysics);
             // ===== Movement modules =====
             var ModBoatControl = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super('Boat Control', 'Movement', { 'Instant Turn': true, 'Instant Move': true, 'Instant Stop': true, 'Turn Speed (1-8)': 3, 'Move Speed (1-12)': 7 });
                     this._rideHook = null;
@@ -20203,6 +20222,7 @@
             };
 
             var ModIceWalk = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Ice Walk", "Movement");
                     this.desc = "Removes slippery movement on ice.";
@@ -20266,6 +20286,7 @@
             };
 
             var ModClutch = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Clutch", "Movement", {
                         'Trigger Drop (0-10)': 7,
@@ -23229,7 +23250,8 @@
                         binding.queued = true;
                         queueMicrotask(() => {
                             binding.queued = false;
-                            if (this.isEnabled && this._clutchChunkBinding === binding && tvSameObject(tvReadGameState()?.gameWorld, gw))
+                            if (this.isEnabled && this._clutchChunkBinding === binding && tvWorldInitialReady(gw) &&
+                                tvSameObject(tvReadGameState()?.gameWorld, gw))
                                 this._clutchRuntime.scan('chunk');
                         });
                     });
@@ -23342,6 +23364,7 @@
             };
 
             var ModAirJumpPatch = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Airjumppatch:(", "Movement", null);
                     this.resetAirJump();
@@ -23410,6 +23433,7 @@
             };
 
             var ModVelocity = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Velocity", "Movement", {
                         'Horizontal Strength (0-500)': 100,
@@ -23569,6 +23593,7 @@
                 return null;
             }
             var ModFly = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("Fly", "Movement", { "Vertical Speed": 5 }); this._gravityBackup = null; this._physicsHook = null; this._flight = null; }
                 isFlying(gw, p = gw?.player) {
                     const st = this._flight;
@@ -23731,11 +23756,7 @@
                         v.fastMoveSpeed = st.nativeFast;
                 }
                 function apply() {
-                    let p;
-                    try {
-                        p = tvGameAccess.gameWorld?.player;
-                    }
-                    catch (_) { }
+                    const p = tvReadInitialWorld()?.player;
                     const v = p?.velocity;
                     if (state && !tvSameObject(state.velocity, v))
                         restore();
@@ -23768,12 +23789,14 @@
             })();
 
             var ModSpeed = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super('Speed', 'Movement', { Speed: 7.1 }); }
                 onRender() { edgeMovementStatKeeper.apply(); }
                 onDisable() { edgeMovementStatKeeper.release(); }
             };
 
             var ModNoClip = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("NoClip", "Movement", { "Pass Through Floor": false, "Preserve Climbing": true });
                     this._collisionHooks = [];
@@ -23791,7 +23814,7 @@
                     const mod = this;
                     const floor = () => mod.options['Pass Through Floor'] === true;
                     const protect = () => mod.options['Preserve Climbing'] === true;
-                    const active = () => mod.isEnabled && tvSameObject(system.player, world.player) &&
+                    const active = () => mod.isEnabled && tvWorldInitialReady(world) && tvSameObject(system.player, world.player) &&
                         world.player.isAlive && !world.player.physicsDisabled && world.player.gameMode !== 3 &&
                         !world.player.seatRide && !world.player.boatRide && !world.player.minecartRide;
                     let scope = null, definitionSource = null, passBlocks = null, noClimbBlocks = null, climbBlocks = null;
@@ -23948,15 +23971,12 @@
             };
 
             var ModTimer = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("Timer", "Movement", { Multiplier: 5 }); this.interval = null; }
                 onEnable() {
                     this.onDisable();
                     this.interval = tvResources.setInterval(() => {
-                        let time;
-                        try {
-                            time = tvGameAccess.gameWorld?.time;
-                        }
-                        catch (_) { }
+                        const time = tvReadInitialWorld()?.time;
                         if (time && Number.isFinite(time.elapsedTimeMs))
                             time.elapsedTimeMs += 20 * this.options.Multiplier;
                     }, 20);
@@ -23966,6 +23986,7 @@
             };
 
             var ModHighJump = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super('HighJump', 'Movement', { 'Jump Height': 9.1 }); this._jumpBackup = null; }
                 _observe(st) {
                     const v = st.velocity;
@@ -24020,6 +24041,7 @@
             };
 
             var ModGroundSpeed = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super('GroundSpeedpatch:(', 'Movement', { Speed: 15 }); this._bounds = []; }
                 get playerPhysicsSystem() {
                     try {
@@ -24074,6 +24096,7 @@
             };
 
             var ModSpider = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super('Spider', 'Movement', {
                         Speed: 5,
@@ -24283,6 +24306,7 @@
             };
 
             var ModAntiVoid = class extends ModInventoryListModule {
+                requiresInitialWorld = true;
                 constructor() {
                     super("AntiVoid", {
                         "Retrigger Delay ms (0-3000)": 200,
@@ -24733,6 +24757,7 @@
             };
 
             var ModScaffold = class extends ModInventoryListModule {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Scaffold", {
                         "Tower": false,
@@ -26242,6 +26267,7 @@
             };
 
             var ModAutoSprint = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("AutoSprint", "Movement");
                     this._sprintRuntime = this.createSprintRuntime();
@@ -26506,6 +26532,7 @@
             };
 
             var ModStep = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super("Step", "Movement", null); this._stepHook = null; this._stepWorld = null; }
                 onEnable() { this.onRender(); }
                 onRender() {
@@ -26540,6 +26567,7 @@
             };
 
             var ModNoSlimeBounce = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() { super('No Slime Bounce', 'Movement', { 'Low Bounce Only': true, 'Max Bounce Height (1-10)': 1 }); this._bounceHook = null; }
                 clear() { tvUnhookMethod(this._bounceHook); this._bounceHook = null; this._bounceWorld = null; this._bouncePhysics = null; }
                 onEnable() { this.onRender(); }
@@ -26583,6 +26611,7 @@
             };
 
             var ModNoSlow = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super('No Slow', 'Movement', {
                         'Web': true, 'Web Strength (0-100)': 100,
@@ -27725,7 +27754,7 @@
                 }
                 if (manager.modules[NAME])
                     return;
-                const mod = { name: NAME, category: 'Movement', isEnabled: false,
+                const mod = { name: NAME, category: 'Movement', isEnabled: false, requiresInitialWorld: true,
                     options: { 'Unlock Distance (0-8)': 0, 'Auto Sneak': false, 'Sneak Release Delay (0-1000)': 180, 'Auto Rearm': false }, lock: null, completed: null, lastWorld: null, aimAllowed: false, trackedPosition: null,
                     observedY: null, seenAscending: false, lastPlayer: null, lastNonce: null, lastSeq: null, poleHook: null,
                     validPlayer(gw, p) {
@@ -27980,7 +28009,7 @@
                 const mobile = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
                 function playable(gw, ghost = false) {
                     const gs = tvReadGameState(), p = gw?.player, m = manager.modules;
-                    return (mobile() || ghost) && !background && !document.hidden && !!p?.inputs && p.isAlive === true &&
+                    return (mobile() || ghost) && !background && !document.hidden && tvWorldInitialReady(gw) && !!p?.inputs && p.isAlive === true &&
                         (ghost ? !!localFreecam(gw) : p.gameMode !== 3) && p.physicsDisabled !== true && gw.disposed !== true &&
                         gs?.layoutState === 0 && tvSameObject(gs.gameWorld, gw) && !gui?.isEnabled &&
                         !m.ClickGUI?.isEnabled && !m['HUD Layout']?.isEnabled && !m['Shortcut Buttons']?.isEnabled;
@@ -28293,7 +28322,7 @@
                     return !!(gw?.player && breaker.isEnabled && reader && sys && tvSameObject(sys.gameWorld, gw) && tvMethodHookLive(binding) &&
                         canMine(sys, gw) && (sys.blockInteractionsDisabled !== true || gunOwner(gw)));
                 }
-                const click = { name: CLICK, category: 'Movement', isEnabled: false,
+                const click = { name: CLICK, category: 'Movement', isEnabled: false, requiresInitialWorld: true,
                     options: { 'Click Button': ['Left (attack)', 'Right (place)'], [CPS]: 10, [EYE]: true },
                     timer: null, owned: null, lastDown: false, lastChange: 0,
                     release() { if (this.owned && this.owned.input.leftMB === true)
@@ -28351,7 +28380,7 @@
                     onEnable() { this.enable(); }, onDisable() { this.stopAttack(); sync(); }, onRender() { sync(); },
                     onSettingUpdate() { this.lastChange = 0; placementAt = -Infinity; this.release(); sync(); }
                 };
-                const breaker = { name: BREAK, category: 'Movement', isEnabled: false, options: { [CPS]: 10, [EYE]: true },
+                const breaker = { name: BREAK, category: 'Movement', isEnabled: false, requiresInitialWorld: true, options: { [CPS]: 10, [EYE]: true },
                     freecamFrame, releaseFreecam,
                     freecamMiningHeld(gw) { return (ghostAction === 'break' || ghostAction === 'left') && tvSameObject(ghostWorld, gw) && playable(gw, true); },
                     miningHeld(gw) { return this.isEnabled && (tvSameObject(activeWorld, gw) && playable(gw) || ghostAction === 'break' && this.freecamMiningHeld(gw)); },
@@ -38943,6 +38972,19 @@
                         return this.modules.ClickGUI?.__edgeMenuReady === true;
                     return this.startupSettingsReady(name);
                 },
+                activationContext(mod, readWorld = tvReadPlayableWorld) {
+                    if (!mod || !this.startupActivationReady(mod.name))
+                        return null;
+                    try {
+                        if (typeof mod.activationContext === 'function')
+                            return mod.activationContext() || null;
+                        const world = readWorld();
+                        return world && (!mod.requiresInitialWorld || tvWorldInitialReady(world)) ? world : null;
+                    }
+                    catch (_) {
+                        return null;
+                    }
+                },
                 finishStartupPhase(phase, success) {
                     if (!tvSettleStartupPhase(phase, success))
                         return;
@@ -39274,15 +39316,7 @@
                             if (!TV_TRANSIENT_MODULES.includes(name) && saved?.enabled === true && !mod.isEnabled) {
                                 this._pendingBootEnabled.add(name);
                                 this._bootRestoreAttempts?.delete(name);
-                                let playable = false;
-                                if (!playable)
-                                    try {
-                                        const gs = resolveGameStores()?.get('gameState'), gw = gs?.gameWorld;
-                                        playable = !!gw?.player?.position && !!gw?.chunkManager && (gs.layoutState === undefined || gs.layoutState === 0);
-                                    }
-                                    catch (_) { }
-                                if (playable)
-                                    this.enableModuleSafely(name, true);
+                                this.enableModuleSafely(name, true);
                             }
                             if (name === 'ClickGUI')
                                 mod.updateColors?.();
@@ -39342,7 +39376,7 @@
                     this.armPendingRestore();
                 },
 
-                enableModuleSafely(name, throwOnError = false) {
+                enableModuleSafely(name, throwOnError = false, readWorld = tvReadPlayableWorld) {
                     if (this._shutdownState)
                         return false;
                     if (!Object.prototype.hasOwnProperty.call(this.modules, name))
@@ -39359,7 +39393,7 @@
                         this.syncMenuState(mod);
                         return true;
                     }
-                    if (!this.startupActivationReady(name))
+                    if (!this.activationContext(mod, readWorld))
                         return false;
                     try {
                         mod.enable();
@@ -39439,7 +39473,16 @@
                         }
                         if (document.hidden)
                             return;
-                        let checkedWorld = false, world = null, observedWorld = null, worldPlayer = null, worldManager = null;
+                        let checkedWorld = false, world = null, observedWorld = null;
+                        const readWorld = () => {
+                            if (!checkedWorld) {
+                                checkedWorld = true;
+                                const state = tvReadGameState();
+                                observedWorld = state?.gameWorld || null;
+                                world = tvPlayableWorld(state);
+                            }
+                            return world;
+                        };
                         for (const name of [...this._pendingBootEnabled]) {
                             const mod = this.modules[name];
                             if (!mod) {
@@ -39455,48 +39498,15 @@
                             }
                             if (!this.startupActivationReady(name))
                                 continue;
-                            let context = null;
-                            if (name === 'ClickGUI')
-                                context = mod.__edgeMenuReady ? mod : null;
-                            else if (name === 'HUD Layout') {
-                                try {
-                                    context = tvHudLayout.liveMount();
-                                }
-                                catch (_) {
-                                    continue;
-                                }
-                            }
-                            else {
-                                if (!checkedWorld) {
-                                    checkedWorld = true;
-                                    try {
-                                        const gs = resolveGameStores()?.get('gameState'), gw = gs?.gameWorld;
-                                        observedWorld = gw || null;
-                                        const player = gw?.player;
-                                        if (player?.position && gw?.chunkManager &&
-                                            (gs.layoutState === undefined || gs.layoutState === 0)) {
-                                            const manager = gw.systemsManager;
-                                            worldPlayer = player;
-                                            worldManager = manager;
-                                            world = gw;
-                                        }
-                                    }
-                                    catch (_) { }
-                                }
-                                if (!world && observedWorld) {
-                                    const prior = attempts.get(name);
-                                    if (prior && !tvSameObject(prior.context, observedWorld))
-                                        attempts.delete(name);
-                                    continue;
-                                }
-                                context = world;
-                            }
+                            const context = this.activationContext(mod, readWorld);
                             if (!context) {
-                                attempts.delete(name);
+                                const prior = attempts.get(name);
+                                if (world || !observedWorld || !prior || !tvSameObject(prior.context, observedWorld))
+                                    attempts.delete(name);
                                 continue;
                             }
                             const gameplay = context === world;
-                            const player = gameplay ? worldPlayer : null, manager = gameplay ? worldManager : null;
+                            const player = gameplay ? world.player : null, manager = gameplay ? world.systemsManager : null;
                             const prior = attempts.get(name);
                             const same = prior && tvSameObject(prior.context, context) &&
                                 tvSameObject(prior.player, player) && tvSameObject(prior.manager, manager);
@@ -39508,7 +39518,7 @@
                             if (same && now - prior.last < delays[count - 1])
                                 continue;
                             attempts.set(name, { context, player, manager, count, last: now });
-                            this.enableModuleSafely(name);
+                            this.enableModuleSafely(name, false, readWorld);
                             if (!this._pendingBootEnabled.has(name))
                                 attempts.delete(name);
                         }
@@ -39536,20 +39546,7 @@
                         return;
                     }
                     if (!mod.isEnabled) {
-                        let playable = name === 'ClickGUI';
-                        if (name === 'HUD Layout')
-                            try {
-                                playable = !!tvHudLayout.liveMount();
-                            }
-                            catch (_) { }
-                        else if (!playable)
-                            try {
-                                const gs = resolveGameStores()?.get('gameState'), gw = gs?.gameWorld;
-                                playable = !!gw?.player?.position && !!gw?.chunkManager &&
-                                    (gs.layoutState === undefined || gs.layoutState === 0);
-                            }
-                            catch (_) { }
-                        if (!playable || !this.startupActivationReady(name)) {
+                        if (!this.activationContext(mod)) {
                             (this._pendingBootEnabled ||= new Set()).add(name);
                             this._bootRestoreAttempts?.delete(name);
                             this.armPendingRestore();
@@ -39640,6 +39637,7 @@
                     } }, 'after');
                     this.loadSettings();
                     this._registrationReady = true;
+                    let renderWorldLoading;
                     const runRender = (name, mod) => {
                         if (!mod)
                             return;
@@ -39666,6 +39664,16 @@
                                     default: return;
                                 }
                             }
+                            if (mod.requiresInitialWorld) {
+                                if (renderWorldLoading === undefined) {
+                                    const world = tvReadGameWorld();
+                                    renderWorldLoading = !!world && !tvWorldInitialReady(world);
+                                }
+                                if (renderWorldLoading) {
+                                    mod.onWorldLoading?.();
+                                    return;
+                                }
+                            }
                             const render = mod.onRender;
                             if (render !== tvModuleBase.prototype.onRender)
                                 render.call(mod);
@@ -39686,6 +39694,7 @@
                             consumeActions.sync();
                         }
                         catch (_) { }
+                        renderWorldLoading = undefined;
                         runRender('Aimbot', this.modules.Aimbot);
                         const armor = this.modules.AutoArmor, armorPending = !!armor?._pending;
                         const names = this._renderModules;
@@ -39707,7 +39716,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.4.5";
+                    this.version = "7.4.7";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
