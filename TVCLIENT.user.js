@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.5.3
+// @name         TVCLIENT Android Edge 7.5.4
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.5.3
-// @description  Android Edge 7.5.3 (mobile client)
+// @version      7.5.4
+// @description  Android Edge 7.5.4 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -38336,6 +38336,7 @@
                         { type: 'slider', id: 'speed', label: 'Speed', min: 0, max: 100, step: 1 }
                     ];
 
+                    this.TICK_MS = 50;
                     this.SCAN_MS = 1000;
                     this.SWING_MIN_MS = 200;
                     this.GHOST_GUARD_MS = 12;
@@ -39340,7 +39341,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.5.3";
+                    this.version = "7.5.4";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
