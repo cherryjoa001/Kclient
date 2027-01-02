@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.5.4
+// @name         TVCLIENT Android Edge 7.5.5
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.5.4
-// @description  Android Edge 7.5.4 (mobile client)
+// @version      7.5.5
+// @description  Android Edge 7.5.5 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -17658,7 +17658,6 @@
                 requiresInitialWorld = true;
                 constructor() {
                     super("BetterCam", "Visual");
-                    this.desc = "Remove the app camera shake effect during branding sequences and transitions.";
 
                     this.options = {
                         "No Hurt Cam": true,
@@ -18901,7 +18900,6 @@
                 requiresInitialWorld = true;
                 constructor() {
                     super("Fullbright", "Visual");
-                    this.desc = "Makes the world fully bright using Gamma.";
                     this._lighting = this.createLightingRuntime();
                 }
                 createLightingRuntime() {
@@ -19190,10 +19188,8 @@
                 requiresInitialWorld = true;
                 constructor() {
                     super("Tracers", "Visual");
-                    this.desc = "Player/Mob tracers with optional dropped item tracing (mobile-safe)";
 
                     this.set = {};
-                    this.settings = [];
 
                     this.options = {
                         "Show Tracer": true,
@@ -20044,9 +20040,7 @@
                 requiresInitialWorld = true;
                 constructor() {
                     super("Ice Walk", "Movement");
-                    this.desc = "Removes slippery movement on ice.";
                     this.set = {};
-                    this.settings = null;
                     this._moveHook = null;
                     this._gameState = null;
                     this._checks = 0;
@@ -20127,7 +20121,6 @@
                         'Landing Sneak Before (20-1000)': 90,
                         'Landing Sneak After (50-1000)': 180
                     });
-                    this.desc = "Auto-places a block below you when falling toward the void.";
                     this.numberInputOptions = new Set(['Liquid Priority (1-99)', 'Ladder Priority (1-99)', 'Rope Priority (1-99)', 'Chain Priority (1-99)', 'Slime Priority (1-99)']);
                     const mod = this;
                     const now = () => performance.now(), limit = tvClamp;
@@ -23260,11 +23253,9 @@
                         'Zero Horizontal': true,
                         'Zero Vertical': true
                     });
-                    this.desc = "Adjust horizontal and vertical incoming impulses independently";
                     this.numberInputOptions = new Set(['Horizontal Strength (0-500)', 'Vertical Strength (0-500)']);
 
                     this.set = {};
-                    this.settings = [];
 
                     this.VEL_H_APPLY_IMPULSE = 38;
                     this.VEL_V_IMPULSE_APPLIED = 32;
@@ -24158,7 +24149,6 @@
                         'Unloaded Chunk · Fall Distance (0-30)'
                     ]);
                     this.loadLists();
-                    this.desc = "Configurable fall protection.";
                     this.avSession = null;
                     this.avLastTriggerAt = 0;
                     this.avFallStartY = null;
@@ -24595,7 +24585,6 @@
                         "Other Priority (1-8)": 4
                     }, TV_STORAGE_KEYS.SCAFFOLD_LISTS, [['black', 'Block Blacklist']], 'Movement');
                     this.loadLists();
-                    this.desc = "Auto place blocks for you , helpful for bridging!";
 
                     this.SC_TRANSFER_MS = 10;
                     this.SC_TOWER_MS = 50;
@@ -28766,10 +28755,8 @@
             var ModLegitKillAura = class extends tvModuleBase {
                 constructor() {
                     super("Legit KillAura", "Combat");
-                    this.desc = "Auto attack Player and Mobs/Zombie";
 
                     this.set = {};
-                    this.settings = [];
 
                     this.options = tvAuraDefaults();
 
@@ -36554,7 +36541,6 @@
             var ModBlockFinder = class extends tvModuleBase {
                 constructor(name = "Block Finder", targets = null) {
                     super(name, "Misc", { ESP: true, "Behind Game UI": true, "Search Radius (1-30)": 5, "Max Targets (1-200)": 20, "FOV (1-179)": 70 });
-                    this.desc = "Scan and render ESP for targeted blocks in world";
 
                     this.set = {};
 
@@ -37058,7 +37044,6 @@
                         833: ['Iron Chest', '#d5dce4'],
                         834: ['Copper Chest', '#e88c59']
                     });
-                    this.desc = "Scan and render ESP for chests in loaded chunks";
                 }
             };
 
@@ -37074,7 +37059,6 @@
                         1058: ['Yellow Bed', '#ffff00'],
                         640: ['Bed (640)', '#ff0000']
                     });
-                    this.desc = "Scan and render ESP for target beds in world";
                     this.ALL_IDS = [1046, 1048, 1050, 1052, 1054, 1056, 1058, 640];
                     this.ACTIVE_IDS = this.ALL_IDS.slice();
                 }
@@ -38329,12 +38313,8 @@
                 requiresInitialWorld = true;
                 constructor() {
                     super("Fast Break", "World");
-                    this.desc = "Breaks blocks faster: holding LMB keeps breaking (chain), 100% speed = instant break (Instabreak).";
 
                     this.set = { speed: 140 };
-                    this.settings = [
-                        { type: 'slider', id: 'speed', label: 'Speed', min: 0, max: 100, step: 1 }
-                    ];
 
                     this.TICK_MS = 50;
                     this.SCAN_MS = 1000;
@@ -39341,7 +39321,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.5.4";
+                    this.version = "7.5.5";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
