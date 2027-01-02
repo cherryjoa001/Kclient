@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.5.7
+// @name         TVCLIENT Android Edge 7.5.9
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.5.7
-// @description  Android Edge 7.5.7 (mobile client)
+// @version      7.5.9
+// @description  Android Edge 7.5.9 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -6647,37 +6647,42 @@
                 this.appendOptionRow(row, node);
                 return row;
             }
-            addOptionGroup(key, keys) {
-                const title = tvOptionLabel(this.module.name, key), row = this.createOptionRow(title), children = [];
+            addOptionGroup(key, keys, depth = 0, displayKey = key, parentRefresh = null) {
+                const title = tvOptionLabel(this.module.name, displayKey), row = this.createOptionRow(title), children = [];
                 const label = row.firstChild;
                 let expanded = false;
                 label.style.cursor = 'pointer';
                 label.tabIndex = 0;
                 label.setAttribute('role', 'button');
                 label.setAttribute('aria-label', title + ' settings');
-                const refresh = () => {
+                const refresh = (visible = true) => {
                     label.textContent = (expanded ? '▾ ' : '▸ ') + title;
                     label.setAttribute('aria-expanded', String(expanded));
-                    for (const [childKey, child] of children) {
-                        const visible = expanded && this.module.optionGroupChildVisible?.(key, childKey) !== false;
-                        child.hidden = !visible;
-                        child.style.display = this.isOpen && visible ? 'flex' : 'none';
+                    for (const [childKey, child, nestedRefresh] of children) {
+                        const show = visible && expanded && this.module.optionGroupChildVisible?.(key, childKey) !== false;
+                        child.hidden = !show;
+                        child.style.display = this.isOpen && show ? 'flex' : 'none';
+                        nestedRefresh?.(show);
                     }
                 };
-                tvBindSettingActivation(label, () => { expanded = !expanded; refresh(); }, true);
-                this.appendOptionRow(row, this.createOptionCheckbox(key, refresh));
+                const update = parentRefresh || (() => refresh());
+                tvBindSettingActivation(label, () => { expanded = !expanded; update(); }, true);
+                this.appendOptionRow(row, this.createOptionCheckbox(key, update));
+                const groups = this.module.optionGroups;
                 for (const childKey of keys) {
-                    const range = childKey.match(/\((\d+)-(\d+)\)/), displayKey = childKey.slice(key.length + 1);
+                    const range = childKey.match(/\((\d+)-(\d+)\)/), childLabel = childKey.slice(key.length + 1);
                     const value = this.module.options[childKey];
-                    const child = Array.isArray(value) ? this.addModeCycler(childKey, displayKey, refresh) :
-                        typeof value === 'boolean' ? this.addCheckbox(childKey, displayKey) :
-                            range ? this.addSlider(childKey, Number(range[1]), Number(range[2]), null, displayKey) : null;
+                    const nested = groups[childKey] ? this.addOptionGroup(childKey, groups[childKey], depth + 1, childLabel, update) : null;
+                    const child = nested?.row || (Array.isArray(value) ? this.addModeCycler(childKey, childLabel, update) :
+                        typeof value === 'boolean' ? this.addCheckbox(childKey, childLabel) :
+                            range ? this.addSlider(childKey, Number(range[1]), Number(range[2]), null, childLabel) : null);
                     if (!child)
                         continue;
-                    child.style.paddingLeft = '10px';
-                    children.push([childKey, child]);
+                    child.style.paddingLeft = (depth + 1) * 10 + 'px';
+                    children.push([childKey, child, nested?.refresh]);
                 }
-                refresh();
+                update();
+                return { row, refresh };
             }
             addSlider(key, min, max, checkboxKey, displayKey = key) {
                 const row = this.createOptionRow(tvOptionLabel(this.module.name, displayKey.replace(/\(\d+-\d+\)/, '').trim()));
@@ -23953,14 +23958,6 @@
                     });
                     this._reset();
                 }
-                get playerPhysicsSystem() {
-                    try {
-                        return tvPhysicsOwner(tvGameAccess.gameWorld)?.playerPhysicsSystem || null;
-                    }
-                    catch (_) {
-                        return null;
-                    }
-                }
                 onEnable() {
                     this._reset();
                     try {
@@ -23993,37 +23990,70 @@
                     this._lastVerticalY = null;
                 }
                 _touchingWall(world, player) {
-                    const physics = this.playerPhysicsSystem;
+                    const physics = tvPhysicsOwner(world)?.playerPhysicsSystem;
                     if (tvSameObject(physics?.player, player) && Number(physics.horizPushouts) > 0)
                         return true;
-                    const pos = player.physicsPosComp?.lerpPosTo || player.position;
-                    const blocks = world.structuredItems?.blocks || world.items;
-                    if (!pos || !world.chunkManager || typeof world.chunkManager.getBlock !== 'function' || !blocks)
+                    const pos = player.physicsPosComp?.lerpPosTo, cm = world.chunkManager;
+                    const blocks = world.structuredItems?.blocks || cm?.blocks;
+                    const height = player.collision?.height;
+                    if (!pos || !cm || typeof cm.getBlock !== 'function' || !blocks ||
+                        !Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z) ||
+                        !Number.isFinite(height) || height <= .002)
                         return false;
-                    const x = Number(pos.x), y = Number(pos.y), z = Number(pos.z);
-                    if (![x, y, z].every(Number.isFinite))
-                        return false;
-                    const points = [[x + .39, z], [x - .39, z], [x, z + .39], [x, z - .39]];
-                    for (const [sx, sz] of points) {
-                        for (const hy of [.55, 1.25]) {
-                            let id = 0;
-                            try {
-                                id = world.chunkManager.getBlock(Math.floor(sx), Math.floor(y + hy), Math.floor(sz));
-                            }
-                            catch (_) {
+                    const { x, y, z } = pos;
+                    const radius = .39, radiusSq = radius * radius;
+                    const bottom = y + .001, top = y + height - .001;
+                    const minY = Math.floor(bottom), reader = tvNativeReaders.shape.value;
+                    for (let bx = Math.floor(x - radius); bx <= Math.floor(x + radius); bx++) {
+                        const cellDX = Math.max(bx - x, 0, x - bx - 1);
+                        for (let bz = Math.floor(z - radius); bz <= Math.floor(z + radius); bz++) {
+                            const cellDZ = Math.max(bz - z, 0, z - bz - 1);
+                            if (cellDX * cellDX + cellDZ * cellDZ >= radiusSq)
                                 continue;
+                            for (let by = minY; by < top; by++) {
+                                let id;
+                                try {
+                                    id = cm.getBlock(bx, by, bz);
+                                }
+                                catch (_) {
+                                    continue;
+                                }
+                                const def = id && blocks[id];
+                                if (!def || def.physTransp || def.replaceable)
+                                    continue;
+                                if (def.style === 4)
+                                    return true;
+                                let boxes;
+                                try {
+                                    boxes = reader?.getShapesById(id, blocks);
+                                }
+                                catch (_) {
+                                    continue;
+                                }
+                                if (!boxes)
+                                    continue;
+                                for (const box of boxes) {
+                                    if (by + box[4] <= bottom || by + box[1] >= top)
+                                        continue;
+                                    const dx = Math.max(bx + box[0] - x, 0, x - bx - box[3]);
+                                    const dz = Math.max(bz + box[2] - z, 0, z - bz - box[5]);
+                                    if (dx * dx + dz * dz < radiusSq)
+                                        return true;
+                                }
                             }
-                            if (!Number.isFinite(Number(id)) || Number(id) <= 0)
-                                continue;
-                            const def = blocks[id];
-                            if (def && def.physTransp !== true && def.replaceable !== true)
-                                return true;
                         }
                     }
                     return false;
                 }
-                onRender() { if (!bindPostPhysics(this))
-                    this._reset(); }
+                onRender() {
+                    if (!bindPostPhysics(this)) {
+                        this._reset();
+                        return;
+                    }
+                    const shapes = tvNativeReaders.shape;
+                    if (!shapes.value && !shapes.pending && performance.now() >= shapes.retry)
+                        tvNativeReader('shape');
+                }
                 physicsTick(world, player) {
                     try {
                         if (!player?.inputs || !player.velocity?.velVec3 || player.isAlive === false) {
@@ -35234,12 +35264,19 @@
                     this.detach(); }
             };
 
+            const tvNukerIgnorePrefix = 'Anti Stuck Ignore Blocks';
+            const tvNukerIgnoreDefaults = Object.freeze({
+                Doors: true, Trapdoors: true, Ladders: true, Fences: true, 'Glass Panes': true,
+                Carpets: true, Decorations: true, Slabs: false, Stairs: false
+            });
             var ModNuker = class extends tvModuleBase {
                 constructor() {
                     super('Nuker', 'Misc', {
                         'Break Forward': true, 'Break Down (Crouch)': false, 'Break Up (Jump)': false,
                         'Ignore Ores': true, 'Ignore Logs': true, 'Break Unbreakable Blocks': false,
                         'Anti Stuck': false, 'Anti Stuck Delay (20-1000)': 150, 'Anti Stuck Upper': true, 'Anti Stuck Lower': true,
+                        [tvNukerIgnorePrefix]: true,
+                        ...Object.fromEntries(Object.entries(tvNukerIgnoreDefaults).map(([kind, value]) => [tvNukerIgnorePrefix + ' ' + kind, value])),
                         'Anti Restore': false, 'Anti Restore Mode': ['Forward', 'All'], 'Anti Restore Delay (20-1000)': 150,
                         'Anti Restore Upper': true, 'Anti Restore Upper Range (1-5)': 1,
                         'Anti Restore Lower': true, 'Anti Restore Lower Range (1-5)': 1,
@@ -35254,8 +35291,10 @@
                     this._cover = new Map();
                     this._recentBreaks = new Map();
                     this._restoreCursor = 0;
+                    this._stuckKinds = new WeakMap();
                     this.optionGroups = {
-                        'Anti Stuck': ['Anti Stuck Delay (20-1000)', 'Anti Stuck Upper', 'Anti Stuck Lower'],
+                        'Anti Stuck': ['Anti Stuck Delay (20-1000)', 'Anti Stuck Upper', 'Anti Stuck Lower', tvNukerIgnorePrefix],
+                        [tvNukerIgnorePrefix]: Object.keys(tvNukerIgnoreDefaults).map(kind => tvNukerIgnorePrefix + ' ' + kind),
                         'Anti Restore': ['Anti Restore Mode', 'Anti Restore Delay (20-1000)', 'Anti Restore Upper', 'Anti Restore Upper Range (1-5)', 'Anti Restore Lower', 'Anti Restore Lower Range (1-5)']
                     };
                 }
@@ -35269,6 +35308,8 @@
                     this._restoreCursor = 0;
                 }
                 optionGroupChildVisible(group, key) {
+                    if (group === tvNukerIgnorePrefix)
+                        return this.options[group] === true;
                     return group !== 'Anti Restore' || key === 'Anti Restore Mode' || key === 'Anti Restore Delay (20-1000)' || this.options['Anti Restore Mode'][0] !== 'All';
                 }
                 onSettingUpdate() {
@@ -35312,6 +35353,40 @@
                 excluded(cm, id) {
                     const kind = tvVeinKind(cm, id);
                     return kind === 'Ores' && this.options['Ignore Ores'] === true || kind === 'Logs' && this.options['Ignore Logs'] === true;
+                }
+                stuckKind(cm, id) {
+                    const def = cm.blocks?.[id & 2047] || cm.blocks?.[id];
+                    if (!def)
+                        return null;
+                    if (this._stuckKinds.has(def))
+                        return this._stuckKinds.get(def);
+                    const name = def.name || '', style = def.style;
+                    let kind = null;
+                    switch (style) {
+                        case 16: kind = 'Doors'; break;
+                        case 15: kind = 'Trapdoors'; break;
+                        case 2: kind = 'Slabs'; break;
+                        case 9: kind = 'Stairs'; break;
+                        case 7: kind = 'Carpets'; break;
+                        case 10:
+                            if (def.canClimb === true)
+                                kind = 'Ladders';
+                            else if (/\bfence\b/i.test(name))
+                                kind = 'Fences';
+                            else if (/^tiny\b.*\bglass\b/i.test(name))
+                                kind = 'Glass Panes';
+                            else if (def.category === 575 || /\b(?:sign|torch)\b/i.test(name))
+                                kind = 'Decorations';
+                            break;
+                    }
+                    this._stuckKinds.set(def, kind);
+                    return kind;
+                }
+                stuckExcluded(cm, id) {
+                    if (this.options[tvNukerIgnorePrefix] !== true)
+                        return false;
+                    const kind = this.stuckKind(cm, id);
+                    return kind !== null && this.options[tvNukerIgnorePrefix + ' ' + kind] === true;
                 }
                 due(direction, now) { return now >= (this._next[direction] || 0); }
                 mark(direction, now) {
@@ -35401,6 +35476,10 @@
                         return;
                     const cm = sys.chunkManager, y = Math.floor(pos.y + .006), restore = direction === 'Anti Restore', targets = [];
                     const x = Math.floor(pos.x), z = Math.floor(pos.z);
+                    const height = restore ? 0 : sys.player?.collision?.height;
+                    if (!restore && (!Number.isFinite(height) || height <= .012))
+                        return;
+                    const bottom = pos.y + .006, top = pos.y + height - .006;
                     for (let offset = 0; offset <= 1; offset++) {
                         const key = direction + (offset ? ' Upper' : ' Lower');
                         if (this.options[key] !== true)
@@ -35416,11 +35495,9 @@
                             const id = cm.getBlock(bx, level, bz), def = cm.blocks?.[id];
                             if (!id || !def || def.physTransp)
                                 continue;
-                            if (!restore && offset === 0) {
-                                const boxes = this.boxes(cm, id);
-                                if (boxes.length && boxes.every(box => level + box[4] <= pos.y + .006))
-                                    continue;
-                            }
+                            if (!restore && (this.stuckExcluded(cm, id) || !this.boxes(cm, id).some(box =>
+                                level + box[4] > bottom && level + box[1] < top && this.overlaps(pos, bx, bz, box))))
+                                continue;
                             targets.push([bx, level, bz]);
                         }
                     }
@@ -39366,7 +39443,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.5.7";
+                    this.version = "7.5.9";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
