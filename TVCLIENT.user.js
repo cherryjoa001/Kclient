@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.5.9
+// @name         TVCLIENT Android Edge 7.5.11
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.5.9
-// @description  Android Edge 7.5.9 (mobile client)
+// @version      7.5.11
+// @description  Android Edge 7.5.11 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -17304,7 +17304,7 @@
             destroyEspCanvas, ModNoFog, ModChams, ModTracers, ModFreecam, ModXray, ModBlockOutline,
             ModFullbright, ModBetterCam, ModAirJumpPatch, ModAntiVoid, ModClutch, ModVelocity, ModFly,
             ModSpeed, ModNoClip, ModTimer, ModHighJump, ModGroundSpeed, ModSpider, ModScaffold, ModAutoSprint,
-            ModStep, ModIceWalk, ModNoSlow, ModNoSlimeBounce, ModBoatControl, initFlightCrouchHold506,
+            ModStep, ModIceWalk, ModNoSlow, ModNoSlimeBounce, ModBoatControl, tvAutoSneak, initFlightCrouchHold506,
             registerClimbLock, registerRapidClick, tvCreateCombatContext, tvCreateManualAllyState,
             tvCreateAttackTargetState, ModLegitKillAura, ModGunModifier, ModAimbot, ModAutoArmor, ModFastBow,
             ModAutoSword, initNoAutoFire, registerAutoFire, ModAutoTool, ModInventoryManager, ModPickupFilter,
@@ -19954,7 +19954,9 @@
                     keys.set(owner, performance.now() + ms);
                 }
                 tvResources.defer(clear);
-                return { hold, release, delay, owns: input => !!session && !session.manual && tvSameObject(session.input, input) };
+                const owns = input => !!session && !session.manual && tvSameObject(session.input, input);
+                const isManual = input => !!input?.crouch && !owns(input);
+                return { hold, release, delay, owns, isManual };
             })();
             let postPhysics = null;
             function clearPostPhysics() {
@@ -22112,12 +22114,6 @@
                                         const block = readBlock(gw, x, y, z), base = (block?.id || 0) & 2047;
                                         if (!base)
                                             continue;
-                                        if (base === 1307 && y + 1 >= step.y - CONTACT_EPS && y + 1 <= step.prevY + CONTACT_EPS) {
-                                            // Landing Sneak explicitly prevents slime rebound. A slime
-                                            // placed during this fall may have shortened the drop below
-                                            // Trigger Drop, or the native apex may already have reset.
-                                            return true;
-                                        }
                                         if (!block.def)
                                             continue;
                                         if (base === 3 || base === 106) {
@@ -28433,7 +28429,7 @@
             }
             return { ModAirJumpPatch, ModAntiVoid, ModClutch, ModVelocity, ModFly, ModSpeed, ModNoClip, ModTimer,
                 ModHighJump, ModGroundSpeed, ModSpider, ModScaffold, ModAutoSprint, ModStep, ModIceWalk, ModNoSlow, ModNoSlimeBounce, ModBoatControl,
-                initFlightCrouchHold506, registerClimbLock, registerRapidClick };
+                tvAutoSneak, initFlightCrouchHold506, registerClimbLock, registerRapidClick };
         }
 
         function createCombat() {
@@ -35626,7 +35622,7 @@
                 }
                 coverAbove(c, sys, pos, now) {
                     const { p, gw } = c, cm = gw.chunkManager, sc = tvReadyManager.modules.Scaffold, height = Number(p.collision?.height);
-                    if (this.options['Cover Above (Crouch)'] !== true || !p.inputs?.crouch) {
+                    if (this.options['Cover Above (Crouch)'] !== true || !tvAutoSneak.isManual(p.inputs)) {
                         this._cover.clear();
                         return;
                     }
@@ -35654,7 +35650,7 @@
                     const level = Math.min(...ready.map(t => t[2]));
                     let placed = false;
                     for (const [key, x, y, z] of ready) {
-                        if (y !== level || !this.isEnabled || !p.inputs?.crouch || cm.getBlock(x, y, z) !== 0)
+                        if (y !== level || !this.isEnabled || !tvAutoSneak.isManual(p.inputs) || cm.getBlock(x, y, z) !== 0)
                             continue;
                         if (this.coverBlock(c, sys, sc, x, y, z)) {
                             this._cover.delete(key);
@@ -35720,7 +35716,7 @@
                     if (!gw?.player?.isAlive || !tvSameObject(this._world, gw) || !tvSameObject(this._player, gw?.player))
                         this.reset();
                     const landingSneak = tvReadyManager.modules.Clutch?._clutchRuntime?.landingSneakOwns(gw);
-                    if (landingSneak || !gw?.player?.inputs?.crouch || this.options['Cover Above (Crouch)'] !== true)
+                    if (landingSneak || !tvAutoSneak.isManual(gw?.player?.inputs) || this.options['Cover Above (Crouch)'] !== true)
                         this._cover.clear();
                     if (landingSneak)
                         return;
@@ -35737,7 +35733,7 @@
                         return;
                     const x = Math.floor(pos.x), y = Math.floor(pos.y + .006), z = Math.floor(pos.z);
                     if (this.options['Break Down (Crouch)'] === true && p.inputs?.crouch) {
-                        if (this.due('Down', now))
+                        if (tvAutoSneak.isManual(p.inputs) && this.due('Down', now))
                             this.breakTargets(sys, this.downTargets(sys.chunkManager, pos), 'Down', now);
                     }
                     else if (this.options['Break Up (Jump)'] === true && p.inputs?.jump && this.due('Up', now)) {
@@ -39443,7 +39439,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.5.9";
+                    this.version = "7.5.11";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
@@ -39555,7 +39551,7 @@
                 ModBetterCam } = createVisual());
             ({ ModAirJumpPatch, ModAntiVoid, ModClutch, ModVelocity, ModFly, ModSpeed, ModNoClip, ModTimer,
                 ModHighJump, ModGroundSpeed, ModSpider, ModScaffold, ModAutoSprint, ModStep, ModIceWalk, ModNoSlow, ModNoSlimeBounce, ModBoatControl,
-                initFlightCrouchHold506, registerClimbLock, registerRapidClick } = createMovement());
+                tvAutoSneak, initFlightCrouchHold506, registerClimbLock, registerRapidClick } = createMovement());
             ({ tvCreateCombatContext, tvCreateManualAllyState, tvCreateAttackTargetState, ModLegitKillAura,
                 ModGunModifier, ModAimbot, ModAutoArmor, ModFastBow, ModAutoSword, initNoAutoFire, registerAutoFire } = createCombat());
             ({ ModAutoTool, ModInventoryManager, ModPickupFilter, ModFastConsume, ModAutoEat, ModAntiAFKMobile,
