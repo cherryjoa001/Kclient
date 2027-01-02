@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.5.5
+// @name         TVCLIENT Android Edge 7.5.7
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.5.5
-// @description  Android Edge 7.5.5 (mobile client)
+// @version      7.5.7
+// @description  Android Edge 7.5.7 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -59,6 +59,9 @@
         const def = defs?.[id] || defs?.[raw] || cm.blocks?.[id];
         return includeRawFallback ? (def || cm.blocks?.[raw]) : def;
     };
+
+    const tvBlockBreakable = (def, allowUnbreakable = false) => !!def && !def.separatedModelName &&
+        (def.destruction?.durability != null || (allowUnbreakable && !!def.destruction));
 
     const tvOwnSetting = (data, key) => data != null && Object.prototype.hasOwnProperty.call(data, key);
 
@@ -4461,12 +4464,13 @@
         };
 
         const tvTouchBlockInput = (() => {
-            let world = null, viewHook = null, blockHook = null, scopeHook = null, handHook = null, cameraHook = null, sample = null, adsTap = null, carry = null, allowGun = null;
+            let world = null, viewHook = null, blockHook = null, unbreakableHook = null, scopeHook = null, handHook = null, cameraHook = null, sample = null, adsTap = null, carry = null, allowGun = null;
             let freecamMining = null;
             let release = null, viewIntent = null, tracking = false;
             const option = '화면 우측 블록 파괴 허용', adsOption = 'Fix Mobile ADS Flicker';
             const modules = () => getManager()?.modules;
             const instant = () => modules()?.Instabreak?.isEnabled === true;
+            const breakUnbreakable = () => instant() && modules()?.Instabreak?.options?.['Break Unbreakable Blocks'] === true;
             const isGun = (gw, id) => {
                 const item = gw.items?.[id];
                 return item?.weaponType === 'shooter' || item?.weaponType === 'gun' || !!gw.structuredItems?.guns?.[id] || !!gw.structuredItems?.firearms?.[id];
@@ -4489,6 +4493,7 @@
                 stopFreecamMining();
                 inventoryActions.unhook(viewHook);
                 inventoryActions.unhook(blockHook);
+                inventoryActions.unhook(unbreakableHook);
                 inventoryActions.unhook(scopeHook);
                 inventoryActions.unhook(handHook);
                 inventoryActions.unhook(cameraHook);
@@ -4496,6 +4501,7 @@
                 world = null;
                 viewHook = null;
                 blockHook = null;
+                unbreakableHook = null;
                 scopeHook = null;
                 handHook = null;
                 cameraHook = null;
@@ -4707,6 +4713,37 @@
                 sample = { frame: gw.time?.elapsedTimeMs, id, x: point.x, y: point.y, mining, hold, touch: this.targetTouchIndentifier };
                 return out;
             };
+            const unbreakableFrame = function (original, args) {
+                if (!breakUnbreakable() || !this.oneHitBreaking || this.instantBlockBreaking)
+                    return original.apply(this, args);
+                const hit = args[0], xyz = hit?.blockXYZ, cm = this.chunkManager, gw = this.gameWorld;
+                const def = cm?.blocks?.[hit?.block];
+                if (!tvSameObject(gw, world) || !playable(gw, true) || !tvSameObject(cm, gw.chunkManager) ||
+                    this.canBreakBlocks !== true || gw.player.canBreak === false ||
+                    def?.destruction?.durability != null || !tvBlockBreakable(def, true) || !(hit.block > 0) || xyz?.length !== 3 || !xyz.every(Number.isInteger) ||
+                    cm.getBlock(...xyz) !== hit.block || !this.canPlaceBlockHere(...xyz, 0))
+                    return original.apply(this, args);
+                const nativeBreak = tvMethodBase(this, '_handleBlockBreaking');
+                if (typeof nativeBreak !== 'function')
+                    return original.apply(this, args);
+                // Already inside native _handleBlockBreaking: delegate only its instant branch,
+                // so outer mining observers run once and see the restored mode.
+                const instantMode = this.instantBlockBreaking;
+                let result;
+                try {
+                    this.instantBlockBreaking = true;
+                    result = nativeBreak.apply(this, args);
+                }
+                finally {
+                    this.instantBlockBreaking = instantMode;
+                }
+                if (cm.getBlock(...xyz) === 0) {
+                    if (this.blockDestruction?.key === this._getTrackedBlockKey?.(...xyz))
+                        this._resetBlockDestruction?.();
+                    this._removeTrackedBlockDestruction?.(...xyz);
+                }
+                return result;
+            };
             const blockFrame = function (original, args) {
                 const gw = this.gameWorld, p = gw?.player, input = p?.inputs, coord = p?.normalMouseCoord;
                 if (modules()?.['Rapid Break']?.executing(gw))
@@ -4905,7 +4942,7 @@
                 }
                 const local = localFreecam(gw);
                 if (!blocks && !ads && !fireBlock && !local) {
-                    if (world || viewHook || blockHook || scopeHook || cameraHook)
+                    if (world || viewHook || blockHook || unbreakableHook || scopeHook || cameraHook)
                         clear();
                     return;
                 }
@@ -4941,6 +4978,13 @@
                 if (block && !blockHook && typeof block.execute === 'function' && typeof block.blockInteractionsDisabled === 'boolean') {
                     blockHook = inventoryActions.hook(block, 'execute', blockFrame);
                 }
+                if (unbreakableHook && (!breakUnbreakable() || !tvSameObject(unbreakableHook.system, block) ||
+                    unbreakableHook.system.disposed === true || !tvMethodHookLive(unbreakableHook))) {
+                    inventoryActions.unhook(unbreakableHook);
+                    unbreakableHook = null;
+                }
+                if (block && !unbreakableHook && breakUnbreakable())
+                    unbreakableHook = inventoryActions.hook(block, '_handleProgressiveBlockBreaking', unbreakableFrame);
                 if (!viewHook)
                     return;
                 const shooter = gunOption() ? tvShooterOwner(gw) : null;
@@ -34972,10 +35016,11 @@
             };
 
             var ModInstabreak = class extends tvModuleBase {
-                constructor() { super("Instabreak", "Misc", null); }
+                constructor() { super("Instabreak", "Misc", { 'Break Unbreakable Blocks': false }); }
                 onEnable() { tvTouchBlockInput.sync(); }
                 onRender() { tvTouchBlockInput.sync(); }
                 onDisable() { tvTouchBlockInput.sync(); }
+                onSettingUpdate() { tvTouchBlockInput.sync(); }
             };
 
             const tvVeinOreIds = new Set([571, 581, 616, 691, 830, 1197, 1198, 1199, 1200]);
@@ -35193,7 +35238,7 @@
                 constructor() {
                     super('Nuker', 'Misc', {
                         'Break Forward': true, 'Break Down (Crouch)': false, 'Break Up (Jump)': false,
-                        'Ignore Ores': true, 'Ignore Logs': true,
+                        'Ignore Ores': true, 'Ignore Logs': true, 'Break Unbreakable Blocks': false,
                         'Anti Stuck': false, 'Anti Stuck Delay (20-1000)': 150, 'Anti Stuck Upper': true, 'Anti Stuck Lower': true,
                         'Anti Restore': false, 'Anti Restore Mode': ['Forward', 'All'], 'Anti Restore Delay (20-1000)': 150,
                         'Anti Restore Upper': true, 'Anti Restore Upper Range (1-5)': 1,
@@ -35444,7 +35489,7 @@
                             const id = cm.getBlock(x, y, z), def = cm.blocks?.[id];
                             if (!Number.isInteger(id) || id <= 0 || !def || clutch?.protectsRecoveryBlock(c.gw, x, y, z, id) ||
                                 this.excluded(cm, id) || !sys.canPlaceBlockHere(x, y, z, 0) ||
-                                (!sys.instantBlockBreaking && (def.destruction?.durability == null || def.separatedModelName)))
+                                (!sys.instantBlockBreaking && !tvBlockBreakable(def, this.options['Break Unbreakable Blocks'] === true)))
                                 continue;
                             cm.setBlock(x, y, z, 0, sys.sendPlaceBlockMessage, !sys.infinityBlocks);
                             if (cm.getBlock(x, y, z) === 0) {
@@ -39321,7 +39366,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.5.5";
+                    this.version = "7.5.7";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
