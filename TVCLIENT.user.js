@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.4.7
+// @name         TVCLIENT Android Edge 7.4.19
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.4.7
-// @description  Android Edge 7.4.7 (mobile client)
+// @version      7.4.19
+// @description  Android Edge 7.4.19 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -27402,6 +27402,20 @@
                 'use strict';
                 const NAME = 'Climb Lock', clamp = tvClamp;
                 const playerHalf = .3, contactEpsilon = 1e-6;
+                const climbGroups = { ladder: 'Ladder', rope: 'Rope & Chain' };
+                const climbDefaults = { 'View Lock': true, 'Unlock Distance (0-8)': 0, 'Auto Sneak': false, 'Sneak Release Delay (0-1000)': 180 };
+                const options = {}, optionGroups = {};
+                for (const group of Object.values(climbGroups)) {
+                    options[group] = true;
+                    optionGroups[group] = Object.keys(climbDefaults).map(key => {
+                        const name = group + ' ' + key;
+                        options[name] = climbDefaults[key];
+                        return name;
+                    });
+                }
+                options['Auto Rearm'] = false;
+                const groupEnabled = (settings, type) => settings[climbGroups[type]] === true;
+                const groupOption = (settings, type, key) => settings[climbGroups[type] + ' ' + key];
                 const world = () => { try {
                     return window.TVClient?.hooks?.gameWorld || null;
                 }
@@ -27462,7 +27476,7 @@
                     return dx * dx + dz * dz;
                 }
                 function climbLandingGrounded(p, t, pos) {
-                    return t.top !== null && (t.landing || pos.y >= t.top + 1 - .01) && p.collision?.isGrounded === true &&
+                    return t.top !== null && pos.y >= t.top + 1 - .01 && p.collision?.isGrounded === true &&
                         p.collision?.isJumped !== true && p.collision?.isClimbing !== true;
                 }
                 function climbLimitTravel(gw, pos, v, t) {
@@ -27511,10 +27525,9 @@
                         return original.apply(host, args);
                     mod.trackClimb(gw, p, pos);
                     const t = mod.lock;
-                    if (t && t.top !== null && mod.seenAscending && p.inputs?.crouch === true &&
-                        Number(p.inputs.movey) < 0 && Math.abs(Number(p.inputs.movex) || 0) <= -Number(p.inputs.movey)) {
+                    if (t?.engaged && t.top !== null && p.inputs?.crouch === true) {
                         const topY = t.top + 1, nextY = pos.y + (v.y - Number(p.velocity.gravity || 0) / 30) / 30;
-                        if (pos.y <= topY + (Number(p.collision?.height) || 1.65) && (pos.y >= topY - .01 || nextY >= topY - .01))
+                        if (pos.y <= topY + (Number(p.collision?.height) || 1.65) && (t.landing || nextY >= topY - .01))
                             climbLimitTravel(gw, pos, v, t);
                     }
                     const result = original.apply(host, args);
@@ -27594,20 +27607,20 @@
                         pos.z + half < lock.z || pos.z - half > lock.z + 1 ||
                         pos.y + height < lock.bottom || (lock.top !== null && pos.y > lock.top + 1 + .05);
                 }
-                function climbContacts(gw, p, pt, lock, excluded) {
+                function climbContacts(gw, p, pt, lock, excluded, settings) {
                     let same = null, next = null;
                     const half = playerHalf + contactEpsilon, height = Number(p.collision?.height) || 1.65, native = p.collision?.isClimbing === true;
                     const better = (candidate, best) => !best || (candidate.physical !== best.physical ? candidate.physical : candidate.distance < best.distance);
                     for (let x = Math.floor(pt.x - .32); x <= Math.floor(pt.x + .32); x++) {
                         for (let z = Math.floor(pt.z - .32); z <= Math.floor(pt.z + .32); z++) {
                             for (let y = Math.floor(pt.y); y <= Math.floor(pt.y + height); y++) {
-                                if (y + 1 < pt.y + .1 || y > pt.y + height - .05)
+                                if (y + 1 <= pt.y + contactEpsilon || y > pt.y + height - .05)
                                     continue;
                                 const b = info(gw, x, y, z);
-                                if (!b?.type)
+                                if (!b?.type || !groupEnabled(settings, b.type))
                                     continue;
                                 const candidate = { x, y, z, type: b.type };
-                                if (sameClimbColumn(excluded, candidate))
+                                if (sameClimbColumn(excluded, candidate) && !native)
                                     continue;
                                 if (b.type === 'rope') {
                                     const distance = Math.hypot(pt.x - x - .5, pt.z - z - .5);
@@ -27624,12 +27637,9 @@
                                     const nativeContact = native && pt.x + half >= x && pt.x - half <= x + 1 && pt.z + half >= z && pt.z - half <= z + 1;
                                     if (distanceSq > half * half && !nativeContact)
                                         continue;
-                                    const outward = (pt.x - x - .5) * face.normal[0] + (pt.z - z - .5) * face.normal[1];
-                                    if (!nativeContact && (outward < -.05 || outward > 1.05))
-                                        continue;
                                     candidate.face = face;
                                     candidate.distance = Math.sqrt(distanceSq);
-                                    candidate.physical = distanceSq <= half * half && outward >= -.05 && outward <= 1.05;
+                                    candidate.physical = distanceSq <= half * half;
                                 }
                                 if (sameClimbColumn(lock, candidate)) {
                                     if (better(candidate, same))
@@ -27642,69 +27652,19 @@
                     }
                     return { same, next };
                 }
-                function ropeEntryYaw(px, pz, x, z, currentYaw) {
-                    const dx = px - (x + .5), dz = pz - (z + .5);
-                    if (![dx, dz].every(Number.isFinite))
-                        return Number.isFinite(currentYaw) ? norm(currentYaw) : 0;
-                    if (Math.max(Math.abs(dx), Math.abs(dz)) < .025) {
-                        const y = Number.isFinite(currentYaw) ? currentYaw : 0;
-                        const fx = -Math.sin(y), fz = -Math.cos(y);
-                        return Math.abs(fx) > Math.abs(fz) ? (fx < 0 ? Math.PI / 2 : 3 * Math.PI / 2) :
-                            (fz < 0 ? 0 : Math.PI);
-                    }
-                    if (Math.abs(dx) > Math.abs(dz))
-                        return dx > 0 ? Math.PI / 2 : 3 * Math.PI / 2;
-                    return dz > 0 ? 0 : Math.PI;
-                }
-                function ropeStabilizedYaw(p, lock) {
-                    const base = lock.lockedYaw;
-                    if (!Number.isFinite(base))
-                        return null;
-                    const rx = Math.cos(base), rz = -Math.sin(base);
-                    const offset = (p.position.x - lock.x - .5) * rx + (p.position.z - lock.z - .5) * rz;
-                    const vel = p.velocity?.velVec3;
-                    const vx = Number(vel?.x), vz = Number(vel?.z);
-                    const sideVelocity = Number.isFinite(vx) && Number.isFinite(vz) ? vx * rx + vz * rz : 0;
-                    if (!Number.isFinite(offset))
-                        return base;
-                    const error = Math.abs(offset) > .065 ? offset - Math.sign(offset) * .065 : 0;
-                    const drift = Math.abs(sideVelocity) > .15 ? sideVelocity - Math.sign(sideVelocity) * .15 : 0;
-                    const desired = clamp(error * 1.25 + drift * .20, -.48, .48);
-                    const old = Number.isFinite(lock.ropeCorrection) ? lock.ropeCorrection : 0;
-                    const next = old + clamp(desired - old, -.20, .20);
-                    lock.ropeCorrection = next;
-                    return norm(base + next);
-                }
-                function ropeCenterFocus(gw, p, lock) {
-                    const height = Number(p.collision?.height) || 1.65;
-                    const from = { x: p.position.x, y: p.position.y + height * .88, z: p.position.z };
-                    const camera = gw?.threeScene?.camera;
-                    const e = camera?.matrixWorld?.elements;
-                    if (p.cameraMode === 1 && e?.length === 16 &&
-                        [e[12], e[13], e[14]].every(Number.isFinite) &&
-                        Math.hypot(e[12] - p.position.x, e[14] - p.position.z) < .5 &&
-                        e[13] > p.position.y + .6 && e[13] < p.position.y + height + .6) {
-                        from.x = e[12];
-                        from.y = e[13];
-                        from.z = e[14];
-                    }
+                function ropeCenterYaw(p, pos, lock) {
                     const targetX = lock.x + .5, targetZ = lock.z + .5;
-                    const dx = targetX - p.position.x, dz = targetZ - p.position.z;
+                    const dx = targetX - pos.x, dz = targetZ - pos.z;
                     const radius = Math.hypot(dx, dz);
-                    const top = lock.top === null ? lock.y : lock.top;
-                    const viewDistance = Math.hypot(targetX - from.x, targetZ - from.z);
-                    const oldPitch = clamp(Math.atan2(top + .82 - from.y, Math.max(.025, viewDistance)), -1.45, 1.45);
-                    const pitch = lock.top === null ? oldPitch : Math.max(0, oldPitch);
                     let desiredYaw;
                     const v = p.velocity?.velVec3;
                     const vx = Number(v?.x), vz = Number(v?.z);
-                    const forwardHeld = Number(p.inputs?.movey) < -.5;
                     if (radius > .025) {
                         const inwardX = dx / radius, inwardZ = dz / radius;
                         const tangentX = -inwardZ, tangentZ = inwardX;
                         const tangentSpeed = Number.isFinite(vx) && Number.isFinite(vz) ?
                             vx * tangentX + vz * tangentZ : 0;
-                        const correction = forwardHeld && Math.abs(tangentSpeed) > .18 ?
+                        const correction = Math.abs(tangentSpeed) > .18 ?
                             clamp(.28 * tangentSpeed, -3.2, 3.2) : 0;
                         const aimX = inwardX - correction * tangentX;
                         const aimZ = inwardZ - correction * tangentZ;
@@ -27717,34 +27677,21 @@
                     }
                     if (Number.isFinite(desiredYaw))
                         p.rotation.y = desiredYaw;
-                    if (Number.isFinite(pitch))
-                        p.rotation.x = pitch;
                 }
-                function focusUpperEnd(gw, p, lock, correctChainDrift) {
-                    if (lock.isTrueRope || (lock.type === 'rope' && correctChainDrift !== false)) {
-                        ropeCenterFocus(gw, p, lock);
+                function focusClimbYaw(gw, p, pos, lock) {
+                    if (lock.type === 'rope') {
+                        ropeCenterYaw(p, pos, lock);
                         return;
                     }
-                    const height = Number(p.collision?.height) || 1.65;
-                    const from = { x: p.position.x, y: p.position.y + height * .88, z: p.position.z };
                     const top = lock.top === null ? lock.y : lock.top;
-                    const face = lock.type === 'ladder' ? ladderFace(gw, lock.x, Math.min(top, Math.floor(p.position.y + 1)), lock.z) || lock.face : null;
+                    const face = ladderFace(gw, lock.x, Math.min(top, Math.floor(pos.y + 1)), lock.z) || lock.face;
                     const nx = face?.normal?.[0] || 0, nz = face?.normal?.[1] || 0;
-                    const target = { x: lock.x + .5 + nx * .49, y: top + .82, z: lock.z + .5 + nz * .49 };
-                    const dx = target.x - from.x, dz = target.z - from.z;
-                    const horizontal = Math.hypot(dx, dz);
-                    if (lock.type === 'rope' && Number.isFinite(lock.lockedYaw))
-                        p.rotation.y = correctChainDrift === false ? lock.lockedYaw : ropeStabilizedYaw(p, lock);
-                    if (horizontal < .025) {
-                        p.rotation.x = target.y > from.y ? 1.45 : -1.45;
+                    const dx = lock.x + .5 + nx * .49 - pos.x, dz = lock.z + .5 + nz * .49 - pos.z;
+                    if (Math.hypot(dx, dz) < .025)
                         return;
-                    }
                     const desiredYaw = norm(Math.atan2(-dx, -dz));
-                    const desiredPitch = Math.atan2(target.y - from.y, horizontal);
-                    if (lock.type !== 'rope' && Number.isFinite(desiredYaw))
+                    if (Number.isFinite(desiredYaw))
                         p.rotation.y = desiredYaw;
-                    if (Number.isFinite(desiredPitch))
-                        p.rotation.x = clamp(desiredPitch, -1.45, 1.45);
                 }
 
                 function lockRange(lock, px, py, pz) {
@@ -27755,8 +27702,8 @@
                 if (manager.modules[NAME])
                     return;
                 const mod = { name: NAME, category: 'Movement', isEnabled: false, requiresInitialWorld: true,
-                    options: { 'Unlock Distance (0-8)': 0, 'Auto Sneak': false, 'Sneak Release Delay (0-1000)': 180, 'Auto Rearm': false }, lock: null, completed: null, lastWorld: null, aimAllowed: false, trackedPosition: null,
-                    observedY: null, seenAscending: false, lastPlayer: null, lastNonce: null, lastSeq: null, poleHook: null,
+                    options, optionGroups, lock: null, completed: null, lastWorld: null, aimAllowed: false, trackedPosition: null,
+                    observedY: null, lastPlayer: null, lastNonce: null, lastSeq: null, poleHook: null,
                     validPlayer(gw, p) {
                         const gs = tvReadGameState();
                         return activePhysics(gs, p) && tvSameObject(gs.gameWorld, gw) &&
@@ -27766,34 +27713,81 @@
                         const h = this.poleHook;
                         this.poleHook = null;
                         this.trackedPosition = null;
-                        tvUnhookMethod(h?.hook);
+                        for (const hook of h?.hooks || [])
+                            tvUnhookMethod(hook);
                     },
                     bindPolePhysics(gw, p) {
                         const host = polePhysicsHost(gw, p);
-                        if (host && tvSameObject(this.poleHook?.host, host) && tvMethodHookLive(this.poleHook.hook))
+                        const mover = tvRawObject(tvMovementOwner(gw)?.playerMoveSystem);
+                        const view = Object.keys(climbGroups).some(type => groupEnabled(this.options, type) && groupOption(this.options, type, 'View Lock'));
+                        const camera = view ? tvRawObject(tvKnownSystemOwner(gw, 'camera')) : null;
+                        const old = this.poleHook;
+                        if (host && old && tvSameObject(old.host, host) && tvSameObject(old.mover, mover) &&
+                            tvSameObject(old.camera, camera) && old.view === view && old.hooks.length === 1 + (view ? Number(!!mover) + Number(!!camera) : 0) &&
+                            old.hooks.every(tvMethodHookLive))
                             return;
                         this.detachPolePhysics();
                         if (!host)
                             return;
-                        const mod = this, h = { host, hook: null, nonce: gw.lastResetNonce, seq: gw.lastResetSeq };
-                        h.hook = tvHookMethod(host, 'execute', function (original, args) {
+                        const mod = this, h = { host, mover, camera, view, hooks: [], nonce: gw.lastResetNonce, seq: gw.lastResetSeq };
+                        const current = () => mod.poleHook === h && mod.isEnabled && tvSameObject(world(), gw) &&
+                            tvSameObject(gw.player, p) && h.nonce === gw.lastResetNonce && h.seq === gw.lastResetSeq && mod.validPlayer(gw, p);
+                        const physics = tvHookMethod(host, 'execute', function (original, args) {
                             if (mod.poleHook !== h)
                                 return original.apply(this, args);
                             return climbLandingTick(mod, gw, p, h, this, original, args);
                         });
-                        if (h.hook)
-                            this.poleHook = h;
+                        if (!physics)
+                            return;
+                        h.hooks.push(physics);
+                        this.poleHook = h;
+                        if (!view)
+                            return;
+                        for (const system of [mover, camera]) {
+                            if (!system)
+                                continue;
+                            const hook = tvHookMethod(system, 'execute', function (original, args) {
+                                if ((system === mover || mod.aimAllowed) && current()) {
+                                    const pos = polePhysicsPosition(p);
+                                    if (pos) {
+                                        if (system === mover)
+                                            mod.trackIfChanged(gw, p, pos);
+                                        mod.applyView(gw, p, pos);
+                                    }
+                                }
+                                return original.apply(this, args);
+                            });
+                            if (hook)
+                                h.hooks.push(hook);
+                        }
                     },
-                    sneakDelay() { const ms = Number(this.options['Sneak Release Delay (0-1000)']); return Number.isFinite(ms) ? clamp(ms, 0, 1000) : 180; },
-                    updateAutoSneak(gw, p, hold) {
-                        if (!this.options['Auto Sneak']) {
+                    applyView(gw, p, pos) {
+                        const t = this.lock;
+                        if (this.isEnabled && this.aimAllowed && t && !t.landing && groupEnabled(this.options, t.type) &&
+                            groupOption(this.options, t.type, 'View Lock') === true)
+                            focusClimbYaw(gw, p, pos, t);
+                    },
+                    trackIfChanged(gw, p, pos) {
+                        const sample = this.trackedPosition, collision = p.collision;
+                        if (!sample || sample.x !== pos.x || sample.y !== pos.y || sample.z !== pos.z ||
+                            sample.height !== (Number(collision?.height) || 1.65) || sample.native !== (collision?.isClimbing === true) ||
+                            sample.grounded !== collision?.isGrounded || sample.jumped !== collision?.isJumped || sample.vy !== (Number(p.velocity?.velVec3?.y) || 0))
+                            this.trackClimb(gw, p, pos);
+                    },
+                    updateAutoSneak(hold, gw, p) {
+                        const type = this.lock?.type || this.completed?.type;
+                        if (!type)
+                            return;
+                        if (!groupEnabled(this.options, type) || !groupOption(this.options, type, 'Auto Sneak')) {
                             tvAutoSneak.release(this);
                             return;
                         }
                         if (hold)
                             tvAutoSneak.hold(this, gw, p);
-                        else
-                            tvAutoSneak.delay(this, this.sneakDelay());
+                        else {
+                            const ms = Number(groupOption(this.options, type, 'Sneak Release Delay (0-1000)'));
+                            tvAutoSneak.delay(this, Number.isFinite(ms) ? clamp(ms, 0, 1000) : 180);
+                        }
                     },
                     resetClimb(keepSneak = false) {
                         this.detachPolePhysics();
@@ -27807,21 +27801,22 @@
                         this.lastNonce = null;
                         this.lastSeq = null;
                         this.observedY = null;
-                        this.seenAscending = false;
                     },
                     enable() { if (this.isEnabled)
                         return; this.isEnabled = true; this.resetClimb(); manager.saveSettings?.(); },
-                    finishClimb() {
-                        tvAutoSneak.delay(this, this.sneakDelay());
-                        if (!this.options['Auto Rearm']) {
-                            this.disable(true);
+                    finishClimb(landed = false, reachedTop = landed) {
+                        if (landed)
+                            this.updateAutoSneak(false);
+                        else
+                            tvAutoSneak.release(this);
+                        if (this.lock?.started && !this.options['Auto Rearm']) {
+                            this.disable(landed);
                             return;
                         }
-                        this.completed = this.lock;
+                        this.completed = reachedTop ? this.lock : null;
                         this.lock = null;
                         this.aimAllowed = false;
                         this.observedY = null;
-                        this.seenAscending = false;
                     },
                     disable(keepSneak = false) {
                         if (!this.isEnabled) {
@@ -27837,17 +27832,23 @@
                     toggle() { this.isEnabled ? this.disable() : this.enable(); },
                     onEnable() { this.resetClimb(); }, onDisable() { this.resetClimb(); },
                     __tvclientNotifyDisabledSettings: true,
-                    onSettingUpdate() { this.trackedPosition = null; if (!this.options['Auto Sneak'])
-                        tvAutoSneak.release(this); },
+                    onSettingUpdate() {
+                        this.trackedPosition = null;
+                        const type = this.lock?.type || this.completed?.type;
+                        if ((!this.options.Ladder && !this.options['Rope & Chain']) || (type && !groupEnabled(this.options, type))) {
+                            this.resetClimb();
+                            return;
+                        }
+                        const sneakEnabled = kind => groupEnabled(this.options, kind) && groupOption(this.options, kind, 'Auto Sneak');
+                        if (type ? !sneakEnabled(type) : !Object.keys(climbGroups).some(sneakEnabled))
+                            tvAutoSneak.release(this);
+                    },
                     acquireClimb(gw, p, pos, contact, active) {
-                        const def = info(gw, contact.x, contact.y, contact.z)?.def;
-                        const isTrueRope = contact.type === 'rope' && /(?:^|\s)rope(?:\s|$)/i.test(String(def?.name || '').replace(/[_-]/g, ' '));
-                        this.lock = { ...contact, isTrueRope, ...extent(gw, contact.x, contact.y, contact.z, contact.type),
-                            engaged: active, landing: false, lostAt: null,
-                            lockedYaw: contact.type === 'rope' && !isTrueRope ?
-                                ropeEntryYaw(pos.x, pos.z, contact.x, contact.z, Number(p.rotation.y)) : null,
-                            ropeCorrection: 0 };
-                        this.seenAscending = active;
+                        const bounds = extent(gw, contact.x, contact.y, contact.z, contact.type);
+                        // A grounded one-block step is handled by native smooth climbing, not view lock.
+                        if (!active && p.collision?.isGrounded && bounds.top !== null && bounds.top + 1 - pos.y <= 1.01)
+                            return null;
+                        this.lock = { ...contact, ...bounds, engaged: active, started: active, landing: false, lostAt: null };
                         return this.lock;
                     },
                     trackClimb(gw, p, pos) {
@@ -27856,7 +27857,7 @@
                         const collision = p.collision, native = collision?.isClimbing === true, height = Number(collision?.height) || 1.65;
                         const vy = Number(p.velocity?.velVec3?.y) || 0;
                         const gaining = this.observedY !== null && py - this.observedY > .002;
-                        const rising = gaining || vy > .12, active = native || rising;
+                        const rising = gaining || vy > .12, active = native;
                         this.observedY = py;
                         const sample = this.trackedPosition || (this.trackedPosition = {});
                         sample.x = px;
@@ -27868,103 +27869,115 @@
                         sample.jumped = collision?.isJumped;
                         sample.vy = vy;
                         let t = this.lock;
+                        if (!native && Number.isFinite(this.poleHook?.host?.autoStepTargetY)) {
+                            if (t)
+                                this.finishClimb();
+                            return;
+                        }
                         if (t?.top != null && climbStep(gw, t.x, t.top, t.z, t.type, 1) !== null) {
                             t.top = extent(gw, t.x, t.top, t.z, t.type).top;
-                            t.landing = t.top !== null && py >= t.top + 1;
+                            t.landing = t.engaged && t.top !== null && py >= t.top + 1;
                         }
-                        let { same, next } = climbContacts(gw, p, pos, t, this.completed);
+                        let { same, next } = climbContacts(gw, p, pos, t, this.completed, this.options);
                         if (this.completed) {
-                            if (!next || !next.physical && !native) {
+                            if (!next || !native) {
                                 if (leftClimbColumn(this.completed, p))
                                     this.completed = null;
-                                this.updateAutoSneak(gw, p, false);
                                 return;
                             }
                             this.completed = null;
                         }
                         if (!t) {
-                            if (!next) {
-                                this.updateAutoSneak(gw, p, native);
+                            if (!next || !native && !groupOption(this.options, next.type, 'View Lock'))
                                 return;
-                            }
                             t = this.acquireClimb(gw, p, pos, next, active);
+                            if (!t)
+                                return;
                             same = next;
                         }
                         else {
                             if (same && active)
-                                t.engaged = true;
-                            if (t.engaged && active)
-                                this.seenAscending = true;
-                            const landing = t.landing || this.seenAscending && t.top !== null && py >= t.top + 1;
+                                t.engaged = t.started = true;
+                            const landing = t.landing || t.engaged && t.top !== null && py >= t.top + 1;
                             const oldExists = climb(gw, t.x, t.y, t.z, t.type);
                             const nearer = next && same?.physical && next.distance + .10 < same.distance;
                             const nextContact = next && (next.physical || native && !same?.physical);
-                            const transfer = nextContact && (!oldExists || !same?.physical || native && (landing || nearer));
+                            const transfer = nextContact && (native || !t.engaged) && (!oldExists || !same?.physical || native && (landing || nearer));
                             if (transfer) {
-                                t = this.acquireClimb(gw, p, pos, next, active);
-                                same = next;
+                                const target = this.acquireClimb(gw, p, pos, next, active);
+                                if (target) {
+                                    t = target;
+                                    same = next;
+                                }
                             }
                             else if (!oldExists) {
                                 this.finishClimb();
                                 return;
                             }
                         }
-                        if (this.seenAscending && t.top !== null && py >= t.top + 1)
+                        const topY = t.top === null ? Infinity : t.top + 1;
+                        // View-only tracking also ends at the top, without a crouch delay.
+                        if (!t.engaged && (py >= topY - contactEpsilon || climbLandingGrounded(p, t, pos))) {
+                            this.finishClimb(false, true);
+                            return;
+                        }
+                        if (t.engaged && py >= topY)
                             t.landing = true;
                         const touching = same?.physical === true || !!same && native;
-                        // The top latch releases the view before the existing landing protection ends.
-                        if (t.landing) {
-                            if (this.seenAscending && climbLandingGrounded(p, t, pos) || !touching && !native && vy < -.12 && py < t.top + 1 - .15) {
-                                this.finishClimb();
-                                return;
-                            }
-                            this.updateAutoSneak(gw, p, true);
-                            return;
-                        }
                         const half = playerHalf + contactEpsilon;
                         const inColumn = px + half >= t.x && px - half <= t.x + 1 && pz + half >= t.z && pz - half <= t.z + 1;
-                        const inHeight = py + height >= t.bottom && (t.top === null || py <= t.top + 1);
-                        const nearTop = t.top !== null && py >= t.top + 1 - .1 && py <= t.top + 1 + height;
-                        const limit = clamp(Number(this.options['Unlock Distance (0-8)']) || 0, 0, 8);
-                        if (limit > 0) {
-                            if (lockRange(t, px, py, pz) > limit + .2) {
-                                this.finishClimb();
-                                return;
-                            }
+                        const inHeight = py + height >= t.bottom && py <= topY;
+                        const nearTop = py >= topY - .1 && py <= topY + height;
+                        if (touching)
                             t.lostAt = null;
-                            this.updateAutoSneak(gw, p, native || !!same && (Number(p.inputs?.movey) < 0 || t.engaged) || t.engaged && inColumn && (inHeight || nearTop));
-                            if (this.seenAscending && climbLandingGrounded(p, t, pos)) {
+                        else if (t.lostAt === null)
+                            t.lostAt = performance.now();
+                        const elapsed = t.lostAt === null ? 0 : performance.now() - t.lostAt;
+                        const box = !touching && (nearTop ? climbTopBox(gw, t) : climbBox(gw, info(gw, t.x, t.y, t.z)?.id));
+                        const inFootprint = box && climbTopDistanceSq(pos, t, box) <= .32 * .32;
+                        const topApproach = t.engaged && nearTop && inColumn && inFootprint;
+                        const risingGap = t.engaged && inHeight && inFootprint && rising && elapsed < 180;
+                        if (t.engaged && climbLandingGrounded(p, t, pos)) {
+                            this.finishClimb(true);
+                            return;
+                        }
+                        if (t.landing) {
+                            if (!native && (!inColumn || py < topY - .15 && vy < -.12)) {
                                 this.finishClimb();
                                 return;
                             }
-                            this.aimAllowed = true;
-                            return;
-                        }
-                        if (!touching) {
-                            const now = performance.now();
-                            if (t.lostAt === null)
-                                t.lostAt = now;
-                            const elapsed = now - t.lostAt;
-                            const topApproach = this.seenAscending && nearTop && inColumn && vy >= -.12 && rising;
-                            const risingGap = t.engaged && inColumn && inHeight && !collision?.isGrounded && vy >= -.12 && rising && elapsed < 180;
-                            if (!topApproach && !risingGap && (!inColumn || !inHeight || vy < -.12 && !native || elapsed >= 90)) {
-                                this.finishClimb();
+                            if (native && py < topY - contactEpsilon)
+                                t.landing = false;
+                            else {
+                                this.updateAutoSneak(true, gw, p);
                                 return;
                             }
-                            this.updateAutoSneak(gw, p, topApproach || t.engaged && inColumn && inHeight);
-                            this.aimAllowed = topApproach || risingGap;
-                            return;
                         }
-                        t.lostAt = null;
-                        this.updateAutoSneak(gw, p, native || Number(p.inputs?.movey) < 0 || t.engaged);
-                        if (this.seenAscending && climbLandingGrounded(p, t, pos)) {
+                        // Cancellation ends the crouch session, not the distance-based view lock.
+                        if (t.engaged) {
+                            const cancelled = !native && (collision?.isGrounded || vy < -.12 && !nearTop) ||
+                                !touching && !topApproach && !risingGap && (!inColumn || !inHeight || !inFootprint || elapsed >= 90);
+                            if (cancelled) {
+                                tvAutoSneak.release(this);
+                                t.engaged = false;
+                            }
+                            else if (touching || topApproach || risingGap)
+                                this.updateAutoSneak(true, gw, p);
+                        }
+                        this.updateViewLock(t, pos, touching, topApproach || risingGap, !inColumn || !inHeight || elapsed >= 90);
+                    },
+                    updateViewLock(t, pos, touching, continuing, contactLost) {
+                        const enabled = groupOption(this.options, t.type, 'View Lock') === true;
+                        const limit = clamp(Number(groupOption(this.options, t.type, 'Unlock Distance (0-8)')) || 0, 0, 8);
+                        // A positive range replaces contact-based view release, as in the original implementation.
+                        const keepView = limit > 0 ? lockRange(t, pos.x, pos.y, pos.z) <= limit + .2 :
+                            touching || t.engaged && continuing;
+                        this.aimAllowed = enabled && keepView;
+                        if (!t.engaged && (!enabled || !keepView && (limit > 0 || t.started || contactLost)))
                             this.finishClimb();
-                            return;
-                        }
-                        this.aimAllowed = true;
                     },
                     onRender() {
-                        if (!this.isEnabled)
+                        if (!this.isEnabled || (!this.options.Ladder && !this.options['Rope & Chain']))
                             return;
                         const gw = world(), p = gw?.player, pos = p && polePhysicsPosition(p);
                         if (!pos || !this.validPlayer(gw, p)) {
@@ -27980,13 +27993,6 @@
                             this.lastSeq = gw.lastResetSeq;
                         }
                         this.bindPolePhysics(gw, p);
-                        const sample = this.trackedPosition, collision = p.collision;
-                        if (!this.poleHook || !sample || sample.x !== pos.x || sample.y !== pos.y || sample.z !== pos.z ||
-                            sample.height !== (Number(collision?.height) || 1.65) || sample.native !== (collision?.isClimbing === true) ||
-                            sample.grounded !== collision?.isGrounded || sample.jumped !== collision?.isJumped || sample.vy !== (Number(p.velocity?.velVec3?.y) || 0))
-                            this.trackClimb(gw, p, pos);
-                        if (this.isEnabled && this.aimAllowed && this.lock && !this.lock.landing)
-                            focusUpperEnd(gw, p, this.lock, true);
                     }
                 };
                 manager.registerModule(mod);
@@ -39145,6 +39151,15 @@
                                     }
                             }
                         }
+                        if (mod.name === 'Climb Lock' && field === 'options') {
+                            for (const [group, keys] of Object.entries(mod.optionGroups)) {
+                                for (const key of keys) {
+                                    const previous = key.slice(group.length + 1);
+                                    if (!tvOwnSetting(values, key) && tvOwnSetting(values, previous))
+                                        values[key] = values[previous];
+                                }
+                            }
+                        }
                         if (mod.name === 'Clutch' && field === 'options') {
                             if (!tvOwnSetting(values, 'Climb Side') && Array.isArray(values['Climb Side Placement']))
                                 values['Climb Side'] = values['Climb Side Placement'];
@@ -39716,7 +39731,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.4.7";
+                    this.version = "7.4.19";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
