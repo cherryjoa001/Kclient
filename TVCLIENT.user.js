@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TVCLIENT Android Edge 7.4.19
+// @name         TVCLIENT Android Edge 7.5.3
 // @namespace    https://minefun.io/tvclient/mobile-integrated
-// @version      7.4.19
-// @description  Android Edge 7.4.19 (mobile client)
+// @version      7.5.3
+// @description  Android Edge 7.5.3 (mobile client)
 // @author       TVCLIENT original author + Android Edge mobile integration
 // @match        *://minefun.io/*
 // @match        https://c89f4abe-5041-497b-8705-986b6f3b748c.poki-gdn.com/*
@@ -529,6 +529,7 @@
     };
     const tvMethodBase = (system, key) => {
         system = tvRawObject(system);
+        key = typeof key === 'symbol' ? key : String(key);
         let fn = system?.[key];
         while (typeof fn === 'function') {
             const link = tvMethodHooks.get(fn);
@@ -540,7 +541,8 @@
     };
     const tvHookMethod = (system, key, intercept) => {
         system = tvRawObject(system);
-        if (!system || typeof system[key] !== 'function')
+        key = typeof key === 'symbol' ? key : String(key);
+        if (!system || typeof system[key] !== 'function' || tvResources.closed)
             return null;
         const original = system[key], descriptor = Object.getOwnPropertyDescriptor(system, key);
         if (descriptor && (!('value' in descriptor) || !descriptor.writable))
@@ -898,19 +900,30 @@
         }
     }
 
-    function tvCloseModule(module, allowVeto = false) {
+    function tvCloseModule(module, allowVeto = false, args = []) {
         if (!module.isEnabled && !module._cleanupPending)
             return;
         const wasEnabled = module.isEnabled;
         module.isEnabled = false;
         module._cleanupPending = true;
-        if (module.onDisable() === false && allowVeto) {
+        if (module.onDisable(...args) === false && allowVeto) {
             module.isEnabled = wasEnabled;
             module._cleanupPending = !wasEnabled;
             return false;
         }
         module._cleanupPending = false;
         return true;
+    }
+    function tvToggleModule(module, manager, notify = true) {
+        if (manager?._shutdownState)
+            return;
+        const was = module.isEnabled;
+        if (was)
+            module.disable();
+        else
+            module.enable();
+        if (notify && module.isEnabled !== was && manager?.modules?.ClickGUI?.options?.Notifications !== false)
+            showNotification(module.name, module.isEnabled);
     }
     function tvCreateEditorModule({ name, category, options, open, close, changed, canOpen, prepareOpen, opened, save, extra = {} }) {
         return {
@@ -946,7 +959,7 @@
                     save();
                 return closed;
             },
-            toggle() { this.isEnabled ? this.disable() : this.enable(); },
+            toggle() { tvToggleModule(this, window.TVClient?.moduleManager, false); },
             onEnable() { open(); }, onDisable() { return close(); }, onRender() { },
             onSettingUpdate() { changed(); },
             ...extra
@@ -1023,29 +1036,27 @@
                     }
                     throw err;
                 }
-                if (this.isEnabled)
+                if (this.isEnabled) {
                     tvModuleEvents.emit('module.update', this);
+                    if (this._persistTransitions)
+                        getManager()?.saveSettings?.();
+                }
             }
-            disable() {
+            disable(...args) {
                 const wasEnabled = this.isEnabled;
                 try {
-                    tvCloseModule(this);
+                    if (tvCloseModule(this, false, args) && this._persistTransitions) {
+                        const manager = getManager();
+                        manager?._pendingBootEnabled?.delete(this.name);
+                        manager?.saveSettings?.();
+                    }
                 }
                 finally {
                     if (wasEnabled)
                         tvModuleEvents.emit('module.update', this);
                 }
             }
-            toggle() {
-                if (getManager()?._shutdownState)
-                    return;
-                const was = this.isEnabled;
-                if (was)
-                    this.disable();
-                else
-                    this.enable();
-                showNotification(this.name, !was);
-            }
+            toggle() { tvToggleModule(this, getManager()); }
         };
 
         var tvGameAccess = {
@@ -1085,13 +1096,16 @@
         var tvPacketBridge = {
             toServer: { TIME_STEP_INFO: 1, TIME_STEP: 2, DEATH: 3, REQUEST_RESPAWN: 4, CHAT: 9, GOT_DAMAGE: 27, PARKOUR_REQUEST_RESPAWN: 1004, ONE_BLOCK_REQUEST_RESPAWN: 1552, BED_WARS_REQUEST_RESPAWN: 1600, SANDBOX_REQUEST_RESPAWN: 1700 },
             toClient: { SET_WALK_MODE: 41, SET_INVISIBLE_MODE: 42 }, listeners: {},
-            packetListener(e, t = 1, server = this._server) {
+            packetListener(e, t = 1, server = this._server, send = null) {
                 if (!server)
                     return;
                 for (const listener of Object.values(this.listeners)) {
-                    const n = listener(e, t);
-                    if (n != null)
-                        t = n;
+                    try {
+                        const n = listener(e, t);
+                        if (n != null)
+                            t = n;
+                    }
+                    catch (_) { }
                 }
                 const sword = (e === 13 || e === 522) && getManager()?.modules?.['Auto Sword'];
                 let switched = null;
@@ -1102,6 +1116,8 @@
                     catch (_) { }
                 }
                 try {
+                    if (send)
+                        return send(e, t);
                     server.msgsToSend.push(e, t);
                 }
                 finally {
@@ -1116,18 +1132,11 @@
                 const prior = this._magazineGuard;
                 const systems = world?.systemsManager;
                 const native = tvShooterOwner(world);
-                if (prior && tvSameObject(prior.world, world) && tvSameObject(native, prior.owner) &&
-                    prior.owner.syncCurrentWeaponAmmoFromActiveSlot === prior.wrapped)
+                if (prior && tvSameObject(prior.world, world) && tvSameObject(native, prior.hook.system) &&
+                    tvMethodHookLive(prior.hook))
                     return;
                 if (prior) {
-                    if (prior.owner.syncCurrentWeaponAmmoFromActiveSlot === prior.wrapped)
-                        try {
-                            if (prior.descriptor)
-                                Object.defineProperty(prior.owner, 'syncCurrentWeaponAmmoFromActiveSlot', prior.descriptor);
-                            else
-                                delete prior.owner.syncCurrentWeaponAmmoFromActiveSlot;
-                        }
-                        catch (_) { }
+                    tvUnhookMethod(prior.hook);
                     this._magazineGuard = null;
                 }
                 if (!systems)
@@ -1145,50 +1154,24 @@
                 const owner = matches(native) ? native : null;
                 if (!owner)
                     return;
-                const method = 'syncCurrentWeaponAmmoFromActiveSlot', original = owner[method], descriptor = Object.getOwnPropertyDescriptor(owner, method);
-                const wrapped = function (...args) {
-                    const result = original.apply(this, args), shooter = this.playerShooter;
+                const hook = tvHookMethod(owner, 'syncCurrentWeaponAmmoFromActiveSlot', function (next, args) {
+                    const result = next.apply(this, args), shooter = this.playerShooter;
                     if (shooter?.currPlayerWeapon?.currAmmo === 0 && (shooter.state === 0 || shooter.state === 1)) {
                         shooter.state = 4;
                         shooter.isShooting = false;
                     }
                     return result;
-                };
-                try {
-                    owner[method] = wrapped;
-                }
-                catch (_) {
-                    return;
-                }
-                if (owner[method] === wrapped)
-                    this._magazineGuard = { world, owner, descriptor, wrapped };
+                });
+                if (hook)
+                    this._magazineGuard = { world, hook };
             },
             releaseResources() {
                 const failures = [];
-                const restore = (owner, key, wrapped, descriptor, forget) => {
-                    try {
-                        if (owner && owner[key] === wrapped) {
-                            if (descriptor)
-                                Object.defineProperty(owner, key, descriptor);
-                            else if (!Reflect.deleteProperty(owner, key))
-                                throw Error('Cannot restore ' + key);
-                        }
-                        forget();
-                    }
-                    catch (error) {
-                        failures.push(error);
-                    }
-                };
-                if (this._server)
-                    restore(this._server, 'sendData', this._boundPacketListener, this._sendDescriptor, () => {
-                        this._server = null;
-                        this._boundPacketListener = null;
-                        this._sendDescriptor = null;
-                        this._ogSend = null;
-                    });
-                const guard = this._magazineGuard;
-                if (guard)
-                    restore(guard.owner, 'syncCurrentWeaponAmmoFromActiveSlot', guard.wrapped, guard.descriptor, () => { this._magazineGuard = null; });
+                tvAttemptCleanup(failures, () => tvUnhookMethod(this._sendHook));
+                tvAttemptCleanup(failures, () => tvUnhookMethod(this._magazineGuard?.hook));
+                this._sendHook = this._server = this._magazineGuard = null;
+                this._magazineSearchWorld = this._magazineSearchSystems = null;
+                this._magazineSearchAt = 0;
                 if (failures.length)
                     throw new AggregateError(failures, 'Core resource cleanup failed');
             },
@@ -1197,46 +1180,28 @@
                     let world = null, server;
                     try {
                         world = tvReadGameWorld();
+                        if (world?.disposed === true)
+                            world = null;
                         server = world?.server;
                     }
                     catch (_) { }
                     tvPresets.observeMode();
                     this.syncEmptyMagazineGuard(world);
-                    if (this._server && server !== this._server) {
-                        const old = this._server;
-                        if (old.sendData === this._boundPacketListener) {
-                            try {
-                                if (this._sendDescriptor)
-                                    Object.defineProperty(old, 'sendData', this._sendDescriptor);
-                                else
-                                    delete old.sendData;
-                            }
-                            catch (_) { }
-                        }
-                        this._server = null;
-                        this._boundPacketListener = null;
-                        this._sendDescriptor = null;
-                        this._ogSend = null;
-                    }
-                    if (typeof server?.sendData !== 'function' || server.sendData === this._boundPacketListener)
+                    if (tvSameObject(this._server, server) && tvMethodHookLive(this._sendHook))
                         return;
-                    const original = server.sendData, descriptor = Object.getOwnPropertyDescriptor(server, 'sendData');
-                    const wrapped = (e, t = 1) => {
-                        if (this._server !== server || this._boundPacketListener !== wrapped)
-                            return original.call(server, e, t);
-                        return this.packetListener(e, t, server);
-                    };
-                    try {
-                        server.sendData = wrapped;
-                    }
-                    catch (_) {
+                    tvUnhookMethod(this._sendHook);
+                    this._sendHook = this._server = null;
+                    if (typeof server?.sendData !== 'function')
                         return;
-                    }
-                    if (server.sendData === wrapped) {
+                    const bridge = this;
+                    const hook = tvHookMethod(server, 'sendData', function (next, args) {
+                        if (!tvSameObject(bridge._server, server) || bridge._sendHook !== hook)
+                            return next.apply(this, args);
+                        return bridge.packetListener(args[0], args[1], server, (type, data) => next.call(this, type, data));
+                    });
+                    if (hook) {
                         this._server = server;
-                        this._boundPacketListener = wrapped;
-                        this._sendDescriptor = descriptor;
-                        this._ogSend = original;
+                        this._sendHook = hook;
                     }
                 });
             }
@@ -2538,13 +2503,22 @@
     }
     // ------------------------------ Notification system ------------------------------
     var notificationContainer = null;
-    function showNotification(e, t) { if (tvResources.closed || !document.body)
-        return; if (!notificationContainer) {
-        notificationContainer = document.createElement("div");
-        notificationContainer.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:10000;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;";
-    } if (notificationContainer.parentNode !== document.body)
-        document.body.appendChild(notificationContainer); let i = document.createElement("div"); i.className = "TVClient-notification"; i.style.cssText = `background:rgba(0,0,0,0.85);backdrop-filter:blur(8px);color:white;padding:8px 16px;border-radius:8px;font-family:'Product Sans',sans-serif;font-size:14px;border-left:4px solid ${t ? "#4ade80" : "#ff0000"};box-shadow:0 4px 12px rgba(0,0,0,0.3);transform:translateX(120%);transition:transform 0.3s cubic-bezier(0.2,0.9,0.4,1.1);pointer-events:none;max-width:280px;white-space:nowrap;`; i.textContent = `${t ? "✅ Enabled" : " Disabled"} : ${e}`; notificationContainer.appendChild(i); tvResources.setTimeout(() => { i.style.transform = "translateX(0)"; }, 10); tvResources.setTimeout(() => { i.style.transform = "translateX(120%)"; tvResources.setTimeout(() => { if (i.parentNode)
-        i.parentNode.removeChild(i); }, 300); }, 2500); }
+    function showNotification(name, enabled) {
+        if (tvResources.closed || !document.body)
+            return;
+        if (!notificationContainer) {
+            notificationContainer = document.createElement('div');
+            notificationContainer.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:10000;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;';
+        }
+        if (notificationContainer.parentNode !== document.body)
+            document.body.appendChild(notificationContainer);
+        const item = document.createElement('div');
+        item.className = 'TVClient-notification';
+        item.style.cssText = `background:rgba(0,0,0,0.85);backdrop-filter:blur(8px);color:white;padding:8px 16px;border-radius:8px;font-family:'Product Sans',sans-serif;font-size:14px;border-left:4px solid ${enabled ? '#4ade80' : '#ff0000'};box-shadow:0 4px 12px rgba(0,0,0,0.3);animation:tvclient-notification-slide 2800ms linear both;pointer-events:none;max-width:280px;white-space:nowrap;`;
+        item.textContent = `${enabled ? '✅ Enabled' : ' Disabled'} : ${name}`;
+        notificationContainer.appendChild(item);
+        tvResources.setTimeout(() => item.remove(), 2800);
+    }
 
     function tvCreateEspServices() {
         'use strict';
@@ -5698,6 +5672,7 @@
             }
         `,
         effects: `
+@keyframes tvclient-notification-slide{0%{transform:translateX(120%);animation-timing-function:cubic-bezier(0.2,0.9,0.4,1.1)}10.714%,89.286%{transform:translateX(0);animation-timing-function:cubic-bezier(0.2,0.9,0.4,1.1)}100%{transform:translateX(120%)}}
 .gui-panel{border:2px solid #0ff !important; box-shadow:0 0 15px #0ff, 0 0 25px #0ff inset !important; background:rgba(10,10,20,0.92) !important; backdrop-filter:blur(12px) !important; animation: rb 3s linear infinite !important}
 .gui-header{background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f) !important; color:#fff !important; text-shadow:0 0 10px #fff !important}
 .gui-button.enabled{border:2px solid #fff !important}
@@ -6968,7 +6943,8 @@
                     "Header Color": "rgba(80, 0, 0, 0.3)",
                     "Panel Color": "rgba(255, 140, 0, 0.6)",
                     "Text Color": "#ffffff",
-                    "Enable Animations": true
+                    "Enable Animations": true,
+                    "Notifications": true
                 });
                 this.GUILoaded = false;
                 this.panels = [];
@@ -15684,7 +15660,7 @@
                 }
                 catch (_) { }
             },
-            toggle() { this.isEnabled ? this.disable() : this.enable(); },
+            toggle() { tvToggleModule(this, manager, false); },
             onEnable() { this.enable(); }, onDisable() { this.disable(); },
             onRender() {
                 if (!this.isEnabled || !listener || (!pendingYaw && !pendingPitch))
@@ -16363,8 +16339,8 @@
                     pendingSwap = null;
                     if (followHeld)
                         selectedGunId = null;
-                    watchGunChangeEvents(realWorld);
                 }
+                watchGunChangeEvents(mod.isEnabled ? realWorld : null);
                 if (!info) {
                     restoreFireMirrors();
                     const raw = realWorld?.player?.currentInventoryItemId;
@@ -16435,83 +16411,44 @@
                     apply();
                 refreshSettings();
             }
-            let wallSystem = null, wallOriginal = null, wallWrapper = null, wallMethod = null;
+            let wallHook = null;
             const solidBlockKey = key => typeof key === 'string' && /^\d+$/.test(key);
             let sixGlobalWorld = null, sixGlobalSystem = null;
             const sixGlobalRestores = [];
             function restoreSixGlobalHooks() {
-                for (let i = sixGlobalRestores.length - 1; i >= 0; i--) {
-                    const { target, name, original, hadOwn, descriptor, replacement } = sixGlobalRestores[i];
-                    if (target[name] !== replacement)
-                        continue;
-                    try {
-                        if (hadOwn)
-                            Object.defineProperty(target, name, descriptor);
-                        else
-                            delete target[name];
-                    }
-                    catch (error) {
-                        try {
-                            target[name] = original;
-                        }
-                        catch (_) { }
-                    }
-                }
-                sixGlobalRestores.length = 0;
+                for (const hook of sixGlobalRestores.splice(0).reverse())
+                    tvUnhookMethod(hook);
                 sixGlobalWorld = null;
                 sixGlobalSystem = null;
             }
-            function installSixGlobalHooks(gw, sys) {
-                if (tvSameObject(sixGlobalWorld, gw) && tvSameObject(sixGlobalSystem, sys) &&
-                    sixGlobalRestores.every(e => e.target[e.name] === e.replacement))
-                    return;
-                if (sixGlobalWorld || sixGlobalSystem) {
-                    restoreSixGlobalHooks();
-                }
-                sixGlobalWorld = gw;
-                sixGlobalSystem = sys;
-                const visited = new WeakMap();
-                for (const target of [gw?.physics, gw?.world, gw?.collisionSystem, sys, sys?.bulletsSystem]) {
-                    if (!target || typeof target !== 'object')
+            function hookSixRaycasts(gw, sys, hooks) {
+                const visited = new WeakSet();
+                for (const candidate of [gw?.physics, gw?.world, gw?.collisionSystem, sys, sys?.bulletsSystem]) {
+                    const target = tvRawObject(candidate);
+                    if (!target || typeof target !== 'object' || visited.has(target))
                         continue;
-                    let methods = visited.get(target);
-                    if (!methods) {
-                        methods = new Set;
-                        visited.set(target, methods);
-                    }
+                    visited.add(target);
                     for (const name of ['raycast', 'intersectRay', 'checkCollision', 'castRay']) {
-                        if (methods.has(name) || typeof target[name] !== 'function')
-                            continue;
-                        methods.add(name);
-                        const original = target[name];
-                        const hadOwn = Object.prototype.hasOwnProperty.call(target, name);
-                        const descriptor = hadOwn ? Object.getOwnPropertyDescriptor(target, name) : null;
-                        const replacement = function () {
+                        const hook = tvHookMethod(target, name, function () {
                             return name === 'checkCollision' ? false : [];
-                        };
-                        try {
-                            target[name] = replacement;
-                        }
-                        catch (_) {
-                            continue;
-                        }
-                        if (target[name] !== replacement)
-                            continue;
-                        sixGlobalRestores.push({ target, name, original, hadOwn, descriptor, replacement });
+                        });
+                        if (hook)
+                            hooks.push(hook);
                     }
                 }
             }
+            function installSixGlobalHooks(gw, sys) {
+                if (tvSameObject(sixGlobalWorld, gw) && tvSameObject(sixGlobalSystem, sys) &&
+                    sixGlobalRestores.every(tvMethodHookLive))
+                    return;
+                restoreSixGlobalHooks();
+                sixGlobalWorld = gw;
+                sixGlobalSystem = sys;
+                hookSixRaycasts(gw, sys, sixGlobalRestores);
+            }
             function restoreWallHook() {
-                if (wallSystem && wallWrapper && wallMethod && wallSystem[wallMethod] === wallWrapper) {
-                    try {
-                        wallSystem[wallMethod] = wallOriginal;
-                    }
-                    catch (_) { }
-                }
-                wallSystem = null;
-                wallOriginal = null;
-                wallWrapper = null;
-                wallMethod = null;
+                tvUnhookMethod(wallHook);
+                wallHook = null;
             }
             function withShotTransparentBlocks(gw, shoot) {
                 const structured = gw?.structuredItems;
@@ -16585,97 +16522,25 @@
                 }
             }
             function withSixStyleRaycasts(gw, sys, run) {
-                const restored = [];
-                const seen = new WeakMap();
+                const hooks = [];
                 try {
-                    const targets = [gw?.physics, gw?.world, gw?.collisionSystem, sys, sys?.bulletsSystem];
-                    for (const target of targets) {
-                        if (!target || typeof target !== 'object')
-                            continue;
-                        let methods = seen.get(target);
-                        if (!methods) {
-                            methods = new Set();
-                            seen.set(target, methods);
-                        }
-                        for (const name of ['raycast', 'intersectRay', 'checkCollision', 'castRay']) {
-                            if (methods.has(name) || typeof target[name] !== 'function')
-                                continue;
-                            methods.add(name);
-                            const original = target[name];
-                            const hadOwn = Object.prototype.hasOwnProperty.call(target, name);
-                            const descriptor = hadOwn ? Object.getOwnPropertyDescriptor(target, name) : null;
-                            const replacement = function (...args) {
-                                return name === 'checkCollision' ? false : [];
-                            };
-                            try {
-                                target[name] = replacement;
-                            }
-                            catch (_) {
-                                continue;
-                            }
-                            if (target[name] !== replacement)
-                                continue;
-                            restored.push({ target, name, hadOwn, descriptor, original, replacement });
-                        }
-                    }
+                    hookSixRaycasts(gw, sys, hooks);
                     return run();
                 }
                 finally {
-                    for (let i = restored.length - 1; i >= 0; i--) {
-                        const { target, name, hadOwn, descriptor, original, replacement } = restored[i];
-                        if (target[name] !== replacement)
-                            continue;
-                        try {
-                            if (hadOwn)
-                                Object.defineProperty(target, name, descriptor);
-                            else
-                                delete target[name];
-                        }
-                        catch (_) {
-                            try {
-                                target[name] = original;
-                            }
-                            catch (_) { }
-                        }
-                    }
+                    for (const hook of hooks.reverse())
+                        tvUnhookMethod(hook);
                 }
             }
             function withNativeShotAir(gw, sys, run) {
-                const cm = gw?.chunkManager;
-                const original = cm?.getBlock;
-                if (typeof original !== 'function') {
+                const hook = tvHookMethod(gw?.chunkManager, 'getBlock', function () { return 0; });
+                if (!hook)
                     return withSixStyleRaycasts(gw, sys, () => withShotTransparentBlocks(gw, run));
-                }
-                const hadOwn = Object.prototype.hasOwnProperty.call(cm, 'getBlock');
-                const descriptor = hadOwn ? Object.getOwnPropertyDescriptor(cm, 'getBlock') : null;
-                const air = function () { return 0; };
-                let installed = false;
-                try {
-                    cm.getBlock = air;
-                    installed = cm.getBlock === air;
-                }
-                catch (_) { }
-                if (!installed) {
-                    return withSixStyleRaycasts(gw, sys, () => withShotTransparentBlocks(gw, run));
-                }
                 try {
                     return withSixStyleRaycasts(gw, sys, run);
                 }
                 finally {
-                    if (cm.getBlock === air) {
-                        try {
-                            if (hadOwn)
-                                Object.defineProperty(cm, 'getBlock', descriptor);
-                            else
-                                delete cm.getBlock;
-                        }
-                        catch (_) {
-                            try {
-                                cm.getBlock = original;
-                            }
-                            catch (_) { }
-                        }
-                    }
+                    tvUnhookMethod(hook);
                 }
             }
             function syncWallHook() {
@@ -16696,29 +16561,16 @@
                 }
                 installSixGlobalHooks(gw, sys);
                 const method = typeof sys.shootAction === 'function' ? 'shootAction' : 'shootPlayers';
-                if (tvSameObject(wallSystem, sys) && wallMethod === method && sys[method] === wallWrapper) {
+                if (tvSameObject(wallHook?.system, sys) && wallHook.key === method && tvMethodHookLive(wallHook))
                     return;
-                }
                 restoreWallHook();
-                const nativeMethod = sys[method];
-                wallSystem = sys;
-                wallOriginal = nativeMethod;
-                wallMethod = method;
-                wallWrapper = function (...args) {
+                wallHook = tvHookMethod(sys, method, function (next, args) {
                     if (!tvSameObject(this, sys) || !mod?.isEnabled || !active ||
                         !tvSameObject(sys.playerShooter?.currPlayerWeaponSpec, active.spec) ||
                         effectiveOptions()?.Wallbang !== true)
-                        return nativeMethod.apply(this, args);
-                    return withNativeShotAir(gw, sys, () => nativeMethod.apply(this, args));
-                };
-                try {
-                    sys[method] = wallWrapper;
-                }
-                catch (_) { }
-                if (sys[method] !== wallWrapper) {
-                    restoreWallHook();
-                    return;
-                }
+                        return next.apply(this, args);
+                    return withNativeShotAir(gw, sys, () => next.apply(this, args));
+                });
             }
             function saveSelected() {
                 const id = selectedId();
@@ -17003,7 +16855,7 @@
                 function disable() {
                     restoreFireMirrors();
                     restoreCooldownCaches();
-                    cancelGunResync();
+                    watchGunChangeEvents(null);
                     restoreWallHook();
                     restoreSixGlobalHooks();
                     if (active)
@@ -17143,7 +16995,11 @@
                 return { shortcutOptions, onSettingsOpen, enable, disable, settingsChanged, render,
                     current: () => active ? active.name + ' (ID ' + active.id + ')' : '장착 대기',
                     save: saveSelected, reset: resetSelected, resetAll: resetAllProfiles,
-                    start() { tvResources.setInterval(() => { sync(); syncWallHook(); }, 210); sync(); syncWallHook(); } };
+                    start() {
+                        tvResources.setInterval(() => { if (!mod.isEnabled) sync(); }, 210);
+                        tvResources.defer(() => watchGunChangeEvents(null));
+                        sync(); syncWallHook();
+                    } };
             };
         }
         function initialize() {
@@ -17191,18 +17047,9 @@
             return aura?.options?.[KEY] === true && eligible(gw);
         }
         window.__TVCLIENT_MELEE_TOUCH_AIM__ = { enabledFor };
-        function restore(entry, method) {
-            if (!entry)
-                return;
-            try {
-                if (entry.owner?.[method] === entry.wrapped)
-                    entry.owner[method] = entry.original;
-            }
-            catch (_) { }
-        }
         function detach() {
-            restore(assisted, 'aimAssist');
-            restore(melee, 'hit');
+            tvUnhookMethod(assisted?.hook);
+            tvUnhookMethod(melee?.hook);
             assisted = null;
             melee = null;
             lastTap = null;
@@ -17219,38 +17066,31 @@
             const sharedAssist = modules?.NoAutoFire?.isEnabled === true || modules?.['No Aim Assist']?.isEnabled === true;
             const target = findSystem(gw, 'aim');
             if (assisted && (!tvSameObject(assisted.owner, target) ||
-                (!sharedAssist && assisted.owner.aimAssist !== assisted.wrapped))) {
-                restore(assisted, 'aimAssist');
+                sharedAssist || !tvMethodHookLive(assisted.hook))) {
+                tvUnhookMethod(assisted.hook);
                 assisted = null;
             }
             if (!sharedAssist && target && !assisted) {
-                const original = target.aimAssist;
-                const wrapped = function tvclientNoForcedMeleeCenter() {
+                const hook = tvHookMethod(target, 'aimAssist', function (next, args) {
                     if (enabledFor(this.gameWorld)) {
                         this.lastIntersectedPlayerId = '-1';
                         return;
                     }
-                    return original.apply(this, arguments);
-                };
-                wrapped.__tvZombieNativeOriginal = original;
-                try {
-                    target.aimAssist = wrapped;
-                    if (target.aimAssist === wrapped)
-                        assisted = { owner: target, original, wrapped };
-                }
-                catch (_) { }
+                    return next.apply(this, args);
+                });
+                if (hook)
+                    assisted = { owner: target, hook };
             }
             const hitter = findSystem(gw, 'melee');
-            if (melee && (!tvSameObject(melee.owner, hitter) || melee.owner.hit !== melee.wrapped)) {
-                restore(melee, 'hit');
+            if (melee && (!tvSameObject(melee.owner, hitter) || !tvMethodHookLive(melee.hook))) {
+                tvUnhookMethod(melee.hook);
                 melee = null;
             }
             if (hitter && !melee) {
-                const original = hitter.hit;
-                const wrapped = function tvclientNativeMeleeTapPoint() {
+                const hook = tvHookMethod(hitter, 'hit', function (next, args) {
                     const activeWorld = this.gameWorld;
                     if (!enabledFor(activeWorld))
-                        return original.apply(this, arguments);
+                        return next.apply(this, args);
                     const now = performance.now();
                     let selected = null;
                     for (const c of contacts.values()) {
@@ -17264,27 +17104,23 @@
                         selected = lastTap;
                     const coord = activeWorld.player?.normalMouseCoord;
                     if (!coord || !selected || typeof coord.set !== 'function')
-                        return original.apply(this, arguments);
+                        return next.apply(this, args);
                     const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
                     const x = selected.x / width * 2 - 1, y = selected.y / height * -2 + 1;
                     if (!Number.isFinite(x) || !Number.isFinite(y))
-                        return original.apply(this, arguments);
+                        return next.apply(this, args);
                     const previousX = coord.x, previousY = coord.y;
                     try {
                         coord.set(x, y);
-                        return original.apply(this, arguments);
+                        return next.apply(this, args);
                     }
                     finally {
                         if (Number.isFinite(previousX) && Number.isFinite(previousY))
                             coord.set(previousX, previousY);
                     }
-                };
-                try {
-                    hitter.hit = wrapped;
-                    if (hitter.hit === wrapped)
-                        melee = { owner: hitter, original, wrapped };
-                }
-                catch (_) { }
+                });
+                if (hook)
+                    melee = { owner: hitter, hook };
             }
         }
         function fromView(e) {
@@ -18511,32 +18347,22 @@
                     if (!hook)
                         return;
                     session.ghost = null;
-                    for (const key of ['execute', 'setFlyMode']) {
-                        const entry = hook[key];
-                        if (hook.system[key] !== entry.wrapped)
-                            continue;
-                        if (entry.descriptor)
-                            Object.defineProperty(hook.system, key, entry.descriptor);
-                        else
-                            delete hook.system[key];
-                    }
+                    tvUnhookMethod(hook.setFlyMode);
+                    tvUnhookMethod(hook.execute);
                 }
                 installGhostHooks(session, system) {
-                    if (tvSameObject(session.ghost?.system, system))
+                    if (session.ghost && tvSameObject(session.ghost.system, system) && tvMethodHookLive(session.ghost.execute) &&
+                        tvMethodHookLive(session.ghost.setFlyMode))
                         return;
                     this.restoreGhostHooks(session);
                     if (!system)
                         return;
-                    const nativeExecute = system.execute, nativeFlyMode = system.setFlyMode, self = this;
-                    const hook = { system,
-                        execute: { descriptor: Object.getOwnPropertyDescriptor(system, 'execute'), wrapped: null },
-                        setFlyMode: { descriptor: Object.getOwnPropertyDescriptor(system, 'setFlyMode'), wrapped: null } };
-                    hook.execute.wrapped = function (dt) {
-                        if (!self.currentSession(session) || session.ghost !== hook ||
-                            session.player.gameMode !== 3)
-                            return nativeExecute.call(this, dt);
+                    const self = this, hook = { system, execute: null, setFlyMode: null };
+                    hook.execute = tvHookMethod(system, 'execute', function (next, args) {
+                        if (!self.currentSession(session) || session.ghost !== hook || session.player.gameMode !== 3)
+                            return next.apply(this, args);
                         const player = session.player, beforeY = Number(player.position?.y);
-                        const result = nativeExecute.call(this, dt);
+                        const result = next.apply(this, args);
                         const ratio = self.freecamSpeedRatio();
                         if (ratio < 1 && Number.isFinite(beforeY) && Number.isFinite(player.position?.y) && player.position.y !== beforeY) {
                             const newY = beforeY + (player.position.y - beforeY) * ratio;
@@ -18549,21 +18375,21 @@
                                 player.collision.next.y = newY;
                         }
                         return result;
-                    };
-                    hook.setFlyMode.wrapped = function (velocity) {
-                        const result = nativeFlyMode.apply(this, arguments);
+                    });
+                    if (!hook.execute)
+                        return;
+                    hook.setFlyMode = tvHookMethod(system, 'setFlyMode', function (next, args) {
+                        const result = next.apply(this, args);
                         if (tvSameObject(this, system) && self.currentSession(session) && session.ghost === hook &&
-                            session.player.gameMode === 3 && tvSameObject(velocity, session.player.velocity) &&
-                            tvSameObject(self.findGhostSystem(session.world), system)) {
+                            session.player.gameMode === 3 && tvSameObject(args[0], session.player.velocity) &&
+                            tvSameObject(self.findGhostSystem(session.world), system))
                             self.applyFreecamSpeed(session, system);
-                        }
                         return result;
-                    };
-                    system.execute = hook.execute.wrapped;
-                    if (system.execute === hook.execute.wrapped) {
+                    });
+                    if (hook.setFlyMode)
                         session.ghost = hook;
-                        system.setFlyMode = hook.setFlyMode.wrapped;
-                    }
+                    else
+                        tvUnhookMethod(hook.execute);
                 }
                 restoreGhostMovement(session) {
                     tvUnhookMethod(session?.movementHook);
@@ -18665,32 +18491,24 @@
                     if (!hook)
                         return;
                     session.model = null;
-                    if (hook.position.copy === hook.wrapped) {
-                        if (hook.descriptor)
-                            Object.defineProperty(hook.position, 'copy', hook.descriptor);
-                        else
-                            delete hook.position.copy;
-                    }
+                    tvUnhookMethod(hook);
                 }
                 freezeModel(session) {
                     if (!this.currentSession(session) || session.player.gameMode !== 3)
                         return;
                     const position = tvKnownSystemOwner(session.world, 'localModel')?.model?.position;
-                    if (tvSameObject(position, session.model?.position))
+                    if (tvSameObject(position, session.model?.system) && tvMethodHookLive(session.model))
                         return;
                     this.restoreModel(session);
                     if (typeof position?.copy !== 'function')
                         return;
-                    const descriptor = Object.getOwnPropertyDescriptor(position, 'copy'), native = position.copy;
-                    const self = this, hook = { position, descriptor, wrapped: null };
-                    hook.wrapped = function (...args) {
+                    const self = this;
+                    const hook = tvHookMethod(position, 'copy', function (next, args) {
                         if (self.currentSession(session) && session.model === hook && session.player.gameMode === 3)
                             return this;
-                        return native.apply(this, args);
-                    };
-                    position.copy = hook.wrapped;
-                    if (position.copy === hook.wrapped)
-                        session.model = hook;
+                        return next.apply(this, args);
+                    });
+                    session.model = hook;
                 }
                 indicatorEye(world, point) {
                     point.x = point.y = point.z = NaN;
@@ -18947,6 +18765,7 @@
                                 return;
                             }
                             if (!session.ghost || !tvSameObject(this.findGhostSystem(world), session.ghost.system) ||
+                                !tvMethodHookLive(session.ghost.execute) || !tvMethodHookLive(session.ghost.setFlyMode) ||
                                 !tvSameObject(session.speed?.vel, player.velocity))
                                 this.applyFreecamSpeed(session);
                             this.syncGhostMovement(session);
@@ -23451,44 +23270,22 @@
                     this.VEL_V_IMPULSE_APPLIED = 32;
                     this.VEL_SCAN_MS = 1000;
 
-                    this.velNative = null;
-                    this.velWrapper = null;
-                    this.velWrappedOn = null;
-                    this.velTimer = null;
-                }
-
-                getCtx() {
-                    try {
-                        const stores = resolveGameStores();
-                        if (!stores)
-                            return null;
-                        const gs = stores.get('gameState');
-                        const gw = gs && gs.gameWorld;
-                        if (!gs || !gw || !gw.server || !gw.server.msgsListeners)
-                            return null;
-                        return { gw: gw };
-                    }
-                    catch (err) {
-                        return null;
-                    }
+                    this.velHook = null;
+                    this.velWorld = null;
+                    this.velNextScan = 0;
                 }
 
                 apply(gw) {
                     try {
                         const listeners = gw.server.msgsListeners;
-                        if (this.velWrappedOn === listeners && listeners[this.VEL_H_APPLY_IMPULSE] === this.velWrapper)
+                        if (tvSameObject(this.velHook?.system, listeners) && tvMethodHookLive(this.velHook))
                             return true;
                         this.unwrap();
-                        const current = listeners[this.VEL_H_APPLY_IMPULSE];
-                        if (typeof current !== 'function')
-                            return false;
                         const server = gw.server, self = this;
-                        this.velNative = current;
-
-                        const wrapped = this.velWrapper = function (e) {
-                            if (!self.isEnabled || self.velWrappedOn !== listeners ||
-                                listeners[self.VEL_H_APPLY_IMPULSE] !== wrapped || gw.server !== server)
-                                return current.apply(this, arguments);
+                        const hook = tvHookMethod(listeners, this.VEL_H_APPLY_IMPULSE, function (next, args) {
+                            const e = args[0];
+                            if (!self.isEnabled || self.velHook !== hook || !tvSameObject(gw.server, server))
+                                return next.apply(this, args);
                             const h = self.strength('Horizontal'), v = self.strength('Vertical');
                             if (h === 0 && v === 0) {
                                 try {
@@ -23498,9 +23295,9 @@
                                 return;
                             }
                             if (h === 1 && v === 1)
-                                return current.apply(this, arguments);
+                                return next.apply(this, args);
                             if (!Array.isArray(e) || e.length < 5 || ![e[1], e[2], e[3] ?? 0, e[4]].every(Number.isFinite) || e[4] < 0)
-                                return current.apply(this, arguments);
+                                return next.apply(this, args);
                             const packet = e.slice();
                             packet[1] *= h;
                             packet[2] *= h;
@@ -23513,7 +23310,7 @@
                                     packet[4] = Math.max(packet[4], speed);
                             }
                             if (![packet[1], packet[2], packet[3], packet[4]].every(Number.isFinite))
-                                return current.apply(this, arguments);
+                                return next.apply(this, args);
                             if (packet[1] === 0 && packet[2] === 0 && packet[3] === 0) {
                                 try {
                                     server.sendData(self.VEL_V_IMPULSE_APPLIED, [e[0], gw.physicsDataSequenceNumber + 1]);
@@ -23521,13 +23318,10 @@
                                 catch (_) { }
                                 return;
                             }
-                            return current.call(this, packet);
-                        };
-
-                        listeners[this.VEL_H_APPLY_IMPULSE] = this.velWrapper;
-                        this.velWrappedOn = listeners;
-
-                        return true;
+                            return next.call(this, packet);
+                        });
+                        this.velHook = hook;
+                        return !!hook;
                     }
                     catch (err) {
                         return false;
@@ -23542,41 +23336,32 @@
                 }
 
                 unwrap() {
-                    if (this.velWrappedOn && this.velNative && this.velWrappedOn[this.VEL_H_APPLY_IMPULSE] === this.velWrapper) {
-                        this.velWrappedOn[this.VEL_H_APPLY_IMPULSE] = this.velNative;
-                    }
-                    this.velWrappedOn = null;
-                    this.velNative = null;
-                    this.velWrapper = null;
+                    tvUnhookMethod(this.velHook);
+                    this.velHook = null;
                 }
 
-                tick() {
-                    if (!this.isEnabled) {
+                onRender() {
+                    const world = tvReadInitialWorld();
+                    if (!tvSameObject(this.velWorld, world)) {
                         this.onDisable();
+                        this.velWorld = world;
+                    }
+                    if (!world)
                         return;
-                    }
-                    const ctx = this.getCtx();
-                    if (ctx) {
-                        this.apply(ctx.gw);
-                    }
-                    else
-                        this.unwrap();
-                    this.velTimer = tvResources.setTimeout(() => this.tick(), this.VEL_SCAN_MS);
+                    const now = performance.now();
+                    if (now < this.velNextScan && (!this.velHook ||
+                        tvSameObject(this.velHook.system, world.server?.msgsListeners) && tvMethodHookLive(this.velHook)))
+                        return;
+                    this.velNextScan = now + this.VEL_SCAN_MS;
+                    this.apply(world);
                 }
-
-                onEnable() {
-                    this.onDisable();
-                    this.tick();
-                }
-
+                onEnable() { this.onRender(); }
+                onWorldLoading() { this.onDisable(); }
                 onDisable() {
-                    if (this.velTimer) {
-                        tvResources.clearTimeout(this.velTimer);
-                        this.velTimer = null;
-                    }
                     this.unwrap();
+                    this.velWorld = null;
+                    this.velNextScan = 0;
                 }
-
                 onSettingsChange() { }
             };
 
@@ -23972,17 +23757,44 @@
 
             var ModTimer = class extends tvModuleBase {
                 requiresInitialWorld = true;
-                constructor() { super("Timer", "Movement", { Multiplier: 5 }); this.interval = null; }
-                onEnable() {
+                constructor() { super("Timer", "Movement", { Multiplier: 5 }); this._clock = null; }
+                onEnable() { this.onRender(); }
+                onRender() {
+                    const world = tvReadInitialWorld(), time = world?.time, manager = world?.systemsManager, clock = this._clock;
+                    if (this.isEnabled && clock && tvSameObject(clock.world, world) && tvSameObject(clock.time, time) &&
+                        tvSameObject(clock.hook.system, manager) && tvMethodHookLive(clock.hook))
+                        return;
                     this.onDisable();
-                    this.interval = tvResources.setInterval(() => {
-                        const time = tvReadInitialWorld()?.time;
-                        if (time && Number.isFinite(time.elapsedTimeMs))
-                            time.elapsedTimeMs += 20 * this.options.Multiplier;
-                    }, 20);
+                    if (!this.isEnabled || !Number.isFinite(time?.elapsedTimeMs) || typeof manager?.executeSystems !== 'function')
+                        return;
+                    const mod = this;
+                    let previous = time.elapsedTimeMs;
+                    const hook = tvHookMethod(manager, 'executeSystems', function (next, args) {
+                        try {
+                            const now = time.elapsedTimeMs, delta = now - previous;
+                            previous = now;
+                            const multiplier = Number(mod.options.Multiplier);
+                            if (mod.isEnabled && tvSameObject(world, tvReadInitialWorld()) && tvSameObject(time, world.time) &&
+                                Number.isFinite(delta) && delta > 0 && Number.isFinite(multiplier) && multiplier > 0) {
+                                const scaled = now + delta * multiplier;
+                                if (Number.isFinite(scaled)) {
+                                    time.elapsedTimeMs = scaled;
+                                    previous = time.elapsedTimeMs;
+                                }
+                            }
+                        }
+                        catch (_) { }
+                        return next.apply(this, args);
+                    });
+                    if (hook)
+                        this._clock = { world, time, hook };
                 }
-                onDisable() { if (this.interval !== null)
-                    tvResources.clearInterval(this.interval); this.interval = null; }
+                onWorldLoading() { this.onDisable(); }
+                onDisable() {
+                    const clock = this._clock;
+                    this._clock = null;
+                    tvUnhookMethod(clock?.hook);
+                }
             };
 
             var ModHighJump = class extends tvModuleBase {
@@ -26563,6 +26375,7 @@
                     if (this._stepHook)
                         this._stepWorld = gw;
                 }
+                onWorldLoading() { this.onDisable(); }
                 onDisable() { tvUnhookMethod(this._stepHook); this._stepHook = null; this._stepWorld = null; }
             };
 
@@ -26572,6 +26385,7 @@
                 clear() { tvUnhookMethod(this._bounceHook); this._bounceHook = null; this._bounceWorld = null; this._bouncePhysics = null; }
                 onEnable() { this.onRender(); }
                 onDisable() { this.clear(); }
+                onWorldLoading() { this.clear(); }
                 onRender() {
                     const gs = tvReadGameState(), gw = gs?.gameWorld, p = gw?.player;
                     const physics = activePhysics(gs, p) && p.gameMode !== 3 && !p.minecartRide ? tvPhysicsOwner(gw)?.playerPhysicsSystem : null;
@@ -27701,7 +27515,7 @@
                 }
                 if (manager.modules[NAME])
                     return;
-                const mod = { name: NAME, category: 'Movement', isEnabled: false, requiresInitialWorld: true,
+                const mod = manager.createModule({ name: NAME, category: 'Movement', requiresInitialWorld: true,
                     options, optionGroups, lock: null, completed: null, lastWorld: null, aimAllowed: false, trackedPosition: null,
                     observedY: null, lastPlayer: null, lastNonce: null, lastSeq: null, poleHook: null,
                     validPlayer(gw, p) {
@@ -27802,8 +27616,6 @@
                         this.lastSeq = null;
                         this.observedY = null;
                     },
-                    enable() { if (this.isEnabled)
-                        return; this.isEnabled = true; this.resetClimb(); manager.saveSettings?.(); },
                     finishClimb(landed = false, reachedTop = landed) {
                         if (landed)
                             this.updateAutoSneak(false);
@@ -27818,19 +27630,14 @@
                         this.aimAllowed = false;
                         this.observedY = null;
                     },
+                    onEnable() { this.resetClimb(); },
                     disable(keepSneak = false) {
-                        if (!this.isEnabled) {
-                            if (!keepSneak)
-                                tvAutoSneak.release(this);
-                            return;
-                        }
-                        this.isEnabled = false;
-                        this.resetClimb(keepSneak === true);
-                        manager._pendingBootEnabled?.delete(NAME);
-                        manager.saveSettings?.();
+                        if (!this.isEnabled && !this._cleanupPending && !keepSneak)
+                            tvAutoSneak.release(this);
+                        return tvModuleBase.prototype.disable.call(this, keepSneak);
                     },
-                    toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                    onEnable() { this.resetClimb(); }, onDisable() { this.resetClimb(); },
+                    onDisable(keepSneak = false) { this.resetClimb(keepSneak === true); },
+                    onWorldLoading() { this.resetClimb(); },
                     __tvclientNotifyDisabledSettings: true,
                     onSettingUpdate() {
                         this.trackedPosition = null;
@@ -27994,7 +27801,7 @@
                         }
                         this.bindPolePhysics(gw, p);
                     }
-                };
+                });
                 manager.registerModule(mod);
                 manager.mountModuleButton(mod);
                 manager.syncMenuState(mod);
@@ -28328,7 +28135,7 @@
                     return !!(gw?.player && breaker.isEnabled && reader && sys && tvSameObject(sys.gameWorld, gw) && tvMethodHookLive(binding) &&
                         canMine(sys, gw) && (sys.blockInteractionsDisabled !== true || gunOwner(gw)));
                 }
-                const click = { name: CLICK, category: 'Movement', isEnabled: false, requiresInitialWorld: true,
+                const click = manager.createModule({ name: CLICK, category: 'Movement', requiresInitialWorld: true,
                     options: { 'Click Button': ['Left (attack)', 'Right (place)'], [CPS]: 10, [EYE]: true },
                     timer: null, owned: null, lastDown: false, lastChange: 0,
                     release() { if (this.owned && this.owned.input.leftMB === true)
@@ -28378,27 +28185,17 @@
                             this.lastDown = true;
                         }
                     },
-                    enable() { if (this.isEnabled)
-                        return; this.isEnabled = true; sync(); manager.saveSettings?.(); },
-                    disable() { if (!this.isEnabled)
-                        return; this.isEnabled = false; this.stopAttack(); sync(); manager.saveSettings?.(); },
-                    toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                    onEnable() { this.enable(); }, onDisable() { this.stopAttack(); sync(); }, onRender() { sync(); },
+                    onEnable() { sync(); }, onDisable() { this.stopAttack(); sync(); }, onRender() { sync(); },
                     onSettingUpdate() { this.lastChange = 0; placementAt = -Infinity; this.release(); sync(); }
-                };
-                const breaker = { name: BREAK, category: 'Movement', isEnabled: false, requiresInitialWorld: true, options: { [CPS]: 10, [EYE]: true },
+                });
+                const breaker = manager.createModule({ name: BREAK, category: 'Movement', requiresInitialWorld: true, options: { [CPS]: 10, [EYE]: true },
                     freecamFrame, releaseFreecam,
                     freecamMiningHeld(gw) { return (ghostAction === 'break' || ghostAction === 'left') && tvSameObject(ghostWorld, gw) && playable(gw, true); },
                     miningHeld(gw) { return this.isEnabled && (tvSameObject(activeWorld, gw) && playable(gw) || ghostAction === 'break' && this.freecamMiningHeld(gw)); },
                     executing(gw) { return executingWorld !== null && tvSameObject(executingWorld, gw); },
                     executingGun(gw) { return executingGun && this.executing(gw); },
-                    enable() { if (this.isEnabled)
-                        return; this.isEnabled = true; sync(); manager.saveSettings?.(); },
-                    disable() { if (!this.isEnabled)
-                        return; this.isEnabled = false; resetMining(); sync(); manager.saveSettings?.(); },
-                    toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                    onEnable() { this.enable(); }, onDisable() { resetMining(); sync(); }, onRender() { sync(); }, onSettingUpdate() { sync(); }
-                };
+                    onEnable() { sync(); }, onDisable() { resetMining(); sync(); }, onRender() { sync(); }, onSettingUpdate() { sync(); }
+                });
                 manager.registerModule(click);
                 manager.registerModule(breaker);
                 const suspend = () => { background = true; releaseFreecam(); detach(); click.stopAttack(); };
@@ -28822,14 +28619,10 @@
                     }
                     catch (_) { }
                     const combined = saved[ATTACK_TARGET_MODULE], defaults = tvAttackDefaults();
-                    const targets = { name: ATTACK_TARGET_MODULE, category: 'Combat', options: defaults,
+                    const targets = manager.createModule({ name: ATTACK_TARGET_MODULE, category: 'Combat', options: defaults,
                         numberInputOptions: new Set(Object.keys(defaults).filter(k => k.endsWith('우선순위 (1-99)'))),
-                        isEnabled: combined?.enabled === true,
-                        enable() { this.isEnabled = true; manager.saveSettings?.(); },
-                        disable() { this.isEnabled = false; manager.saveSettings?.(); },
-                        toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                        onEnable() { }, onDisable() { }, onRender() { }, onSettingUpdate() { }
-                    };
+                        isEnabled: combined?.enabled === true
+                    });
                     manager.registerModule(targets, { requestBoot: false, savedRecord: combined });
                     attackTargets = targets;
                     manager.mountModuleButton(targets, false);
@@ -29559,30 +29352,25 @@
                     try {
                         const owner = tvKnownSystemOwner(gw, 'thirdPerson');
                         const previous = this.lkaThirdHook;
-                        if (previous && tvSameObject(previous.world, gw) && tvSameObject(previous.owner, owner) &&
-                            previous.owner.execute === previous.wrapped)
-                            return previous.owner;
+                        if (previous && tvSameObject(previous.world, gw) && tvSameObject(previous.hook.system, owner) &&
+                            tvMethodHookLive(previous.hook))
+                            return owner;
                         this.unwrapThirdPerson();
                         if (!owner || typeof owner.execute !== 'function' || !owner.model || !owner.headObj3D)
                             return null;
-                        {
-                            const original = owner.execute;
-                            const descriptor = Object.getOwnPropertyDescriptor(owner, 'execute');
-                            const self = this;
-                            const wrapped = function lkaThirdWrappedExecute() {
-                                const result = original.apply(this, arguments);
-                                if (self.isEnabled && self.lkaThirdHook?.wrapped === wrapped && tvSameObject(this.gameWorld, gw)) {
-                                    try {
-                                        self.thirdPersonFrame(this);
-                                    }
-                                    catch (_) { }
+                        const self = this;
+                        const hook = tvHookMethod(owner, 'execute', function (next, args) {
+                            const result = next.apply(this, args);
+                            if (self.isEnabled && self.lkaThirdHook?.hook === hook && tvSameObject(this.gameWorld, gw)) {
+                                try {
+                                    self.thirdPersonFrame(this);
                                 }
-                                return result;
-                            };
-                            owner.execute = wrapped;
-                            if (owner.execute !== wrapped)
-                                return null;
-                            this.lkaThirdHook = { world: gw, owner, original, descriptor, wrapped };
+                                catch (_) { }
+                            }
+                            return result;
+                        });
+                        if (hook) {
+                            this.lkaThirdHook = { world: gw, hook };
                             return owner;
                         }
                     }
@@ -29591,25 +29379,9 @@
                 }
 
                 unwrapThirdPerson() {
-                    const hook = this.lkaThirdHook;
+                    const entry = this.lkaThirdHook;
                     this.lkaThirdHook = null;
-                    if (!hook)
-                        return;
-                    try {
-                        if (hook.owner.execute !== hook.wrapped)
-                            return;
-                        if (hook.descriptor)
-                            Object.defineProperty(hook.owner, 'execute', hook.descriptor);
-                        else
-                            delete hook.owner.execute;
-                    }
-                    catch (_) {
-                        try {
-                            if (hook.owner.execute === hook.wrapped)
-                                hook.owner.execute = hook.original;
-                        }
-                        catch (_) { }
-                    }
+                    tvUnhookMethod(entry?.hook);
                 }
 
                 ensureThirdPerson(gw) {
@@ -30714,12 +30486,7 @@
                         }
                         catch (_) { }
                         const previousEnabled = previous === true;
-                        allyModule = { name: ALLY_NAME, category: 'Combat', options: teamDefaults, isEnabled: previousEnabled,
-                            enable() { this.isEnabled = true; manager.saveSettings?.(); },
-                            disable() { this.isEnabled = false; manager.saveSettings?.(); },
-                            toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                            onEnable() { }, onDisable() { }, onRender() { }, onSettingUpdate() { }
-                        };
+                        allyModule = manager.createModule({ name: ALLY_NAME, category: 'Combat', options: teamDefaults, isEnabled: previousEnabled });
                         manager.registerModule(allyModule, { requestBoot: false, savedRecord: { options: readTeamOptions() } });
                         manager.mountModuleButton(allyModule, false);
                     }
@@ -32854,24 +32621,11 @@
                     function detachShotHook() {
                         const h = shotHook;
                         shotHook = null;
-                        if (!h || h.gun.shootPlayers !== h.wrapped)
-                            return;
-                        try {
-                            if (h.hadOwn)
-                                Object.defineProperty(h.gun, 'shootPlayers', h.desc);
-                            else
-                                delete h.gun.shootPlayers;
-                        }
-                        catch (_) {
-                            try {
-                                h.gun.shootPlayers = h.original;
-                            }
-                            catch (__) { }
-                        }
+                        tvUnhookMethod(h?.hook);
                     }
                     function attachShotHook(gw) {
                         if (shotHook && tvSameObject(shotHook.gw, gw) && tvSameObject(shotHook.gun, tvShooterOwner(gw)) &&
-                            shotHook.gun?.shootPlayers === shotHook.wrapped)
+                            tvMethodHookLive(shotHook.hook))
                             return;
                         const t = nowMs();
                         if (shotHook && !tvSameObject(shotHook.gw, gw)) {
@@ -32886,11 +32640,7 @@
                         const gun = tvShooterOwner(gw);
                         if (typeof gun?.shootPlayers !== 'function')
                             return;
-                        const original = gun.shootPlayers, hadOwn = Object.prototype.hasOwnProperty.call(gun, 'shootPlayers');
-                        const desc = hadOwn ? Object.getOwnPropertyDescriptor(gun, 'shootPlayers') : null;
-                        if (desc && !desc.configurable && !desc.writable)
-                            return;
-                        const wrapped = function tvclientFreshAimAtShot(...args) {
+                        const hook = tvHookMethod(gun, 'shootPlayers', function (next, args) {
                             try {
                                 const current = getState(), me = current?.gameWorld?.player, inp = me?.inputs;
                                 const { shoot: onShoot, aim: onAim } = aimTrigger(bot.options);
@@ -32909,16 +32659,10 @@
                                 }
                             }
                             catch (_) { }
-                            return original.apply(this, args);
-                        };
-                        try {
-                            gun.shootPlayers = wrapped;
-                        }
-                        catch (_) {
-                            return;
-                        }
-                        if (gun.shootPlayers === wrapped)
-                            shotHook = { gw, gun, original, wrapped, hadOwn, desc };
+                            return next.apply(this, args);
+                        });
+                        if (hook)
+                            shotHook = { gw, gun, hook };
                     }
                     let nativeAimFrame = null;
                     class NativeAimFrame {
@@ -34434,24 +34178,7 @@
                 let scanTimer = null;
 
                 function detach(entry) {
-                    if (entry.owner[entry.method] !== entry.wrapped)
-                        return;
-                    try {
-                        const forcedOff = entry.kind === 'player' && window.__TVCLIENT_MELEE_TOUCH_AIM__?.enabledFor?.(entry.owner.gameWorld) === true;
-                        const restore = forcedOff ? entry.native : (entry.native.__tvZombieNativeOriginal || entry.native);
-                        if (entry.hadOwn)
-                            Object.defineProperty(entry.owner, entry.method, { ...entry.desc, value: restore });
-                        else if (restore === entry.native)
-                            delete entry.owner[entry.method];
-                        else
-                            entry.owner[entry.method] = restore;
-                    }
-                    catch (_) {
-                        try {
-                            entry.owner[entry.method] = entry.native;
-                        }
-                        catch (__) { }
-                    }
+                    tvUnhookMethod(entry.hook);
                 }
 
                 function getWorld() {
@@ -34478,15 +34205,10 @@
                 }
                 function attach(owner, kind) {
                     const method = kind === 'player' ? 'aimAssist' : 'execute';
-                    const native = owner[method], original = native.__tvZombieNativeOriginal || native;
-                    const hadOwn = Object.prototype.hasOwnProperty.call(owner, method);
-                    const desc = hadOwn ? Object.getOwnPropertyDescriptor(owner, method) : null;
-                    if (desc && (!('value' in desc) || !desc.writable))
-                        return;
-                    const wrapped = function tvclientNativeAssist() {
+                    const hook = tvHookMethod(owner, method, function (next, args) {
                         const p = this.gameWorld?.player;
                         if (!p?.inputs || p.isAlive === false || !tvSameObject(this.gameWorld, getWorld()))
-                            return original.apply(this, arguments);
+                            return next.apply(this, args);
                         const input = kind === 'player' ? this.playerInputs : p.inputs;
                         if (kind === 'player' && window.__TVCLIENT_MELEE_TOUCH_AIM__?.enabledFor?.(this.gameWorld) === true) {
                             this.lastIntersectedPlayerId = '-1';
@@ -34510,7 +34232,7 @@
                                 this.lastIntersectedPlayerId = '-1';
                         }
                         try {
-                            return original.apply(this, arguments);
+                            return next.apply(this, args);
                         }
                         finally {
                             const gun = !mob || this.scanGun === true;
@@ -34543,15 +34265,9 @@
                                     coord.set(cx, cy);
                             }
                         }
-                    };
-                    try {
-                        owner[method] = wrapped;
-                    }
-                    catch (_) {
-                        return;
-                    }
-                    if (owner[method] === wrapped)
-                        hooks.set(owner, { owner, kind, method, native, wrapped, hadOwn, desc });
+                    });
+                    if (hook)
+                        hooks.set(owner, { owner, kind, hook });
                 }
                 tvTouchBlockInput.setGunPolicy(() => mod?.isEnabled === true && !exceptionForHeld() && activeFingers.size === 0 && [DEFAULT_MODE, BUTTON_MODE].includes(modeForHeld()));
                 function scan() {
@@ -34568,7 +34284,7 @@
                         }
                     }
                     for (const [owner, entry] of hooks) {
-                        if (!enabled || !tvHasObject(systems, owner) || owner[entry.method] !== entry.wrapped) {
+                        if (!enabled || !tvHasObject(systems, owner) || !tvMethodHookLive(entry.hook)) {
                             detach(entry);
                             hooks.delete(owner);
                         }
@@ -34604,39 +34320,14 @@
                 }
 
                 function makeModule() {
-                    return {
+                    return manager.createModule({
                         name: NAME,
                         category: 'Combat',
                         options: { [MODE_KEY]: [DEFAULT_MODE, BUTTON_MODE], [tvTouchBlockInput.option]: false },
-                        isEnabled: false,
-                        enable() {
-                            if (this.isEnabled)
-                                return;
-                            this.isEnabled = true;
-                            store(true);
-                            syncScan();
-                            try {
-                                manager?.saveSettings?.();
-                            }
-                            catch (_) { }
-                        },
-                        disable() {
-                            if (!this.isEnabled)
-                                return;
-                            this.isEnabled = false;
-                            syncScan();
-                            store(false);
-                            try {
-                                manager?.saveSettings?.();
-                            }
-                            catch (_) { }
-                        },
-                        toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                        onEnable() { this.enable(); },
-                        onDisable() { this.disable(); },
-                        onRender() { },
+                        onEnable() { store(true); syncScan(); },
+                        onDisable() { syncScan(); store(false); },
                         onSettingUpdate() { tvTouchBlockInput.sync(); }
-                    };
+                    });
                 }
 
                 tvWaitModuleReady((owner, gui) => {
@@ -34646,13 +34337,8 @@
                     mod = makeModule();
                     manager.registerModule(mod, { requestBoot: false });
                     tvPresets.register([STORAGE_KEY, EXEMPT_KEY, GUN_MODE_KEY], () => { readGunModes(); readExemptGuns(); syncScan(); lastHeldBySettings = new WeakMap(); }, 'after');
-                    noAim = { name: AIM_NAME, category: 'Combat', options: {}, isEnabled: false,
-                        enable() { if (this.isEnabled)
-                            return; this.isEnabled = true; syncScan(); manager.saveSettings?.(); },
-                        disable() { if (!this.isEnabled)
-                            return; this.isEnabled = false; syncScan(); manager.saveSettings?.(); },
-                        toggle() { this.isEnabled ? this.disable() : this.enable(); },
-                        onEnable() { this.enable(); }, onDisable() { this.disable(); }, onRender() { }, onSettingUpdate() { } };
+                    noAim = manager.createModule({ name: AIM_NAME, category: 'Combat', options: {},
+                        onEnable() { syncScan(); }, onDisable() { syncScan(); } });
                     manager.registerModule(noAim);
                     let requested = false;
                     try {
@@ -34906,13 +34592,12 @@
                         return;
                     if (h.owned && h.touch.leftMB === false && h.input.leftMB === true)
                         h.input.leftMB = false;
-                    if (h.touch.execute === h.wrapped)
-                        h.touch.execute = h.original;
+                    tvUnhookMethod(h.methodHook);
                 }
                 function wantsAim(gw, p) {
                     const h = hook;
                     return mod?.isEnabled === true && mod.options[LOCK] === true && !!h &&
-                        tvSameObject(h.c.gw, gw) && tvSameObject(h.c.p, p) && h.touch.execute === h.wrapped &&
+                        tvSameObject(h.c.gw, gw) && tvSameObject(h.c.p, p) && tvMethodHookLive(h.methodHook) &&
                         h.touch.leftMB !== true && h.touch.rightMB !== true && !(h.touch.fireTouchIdentifier >= 0) &&
                         same(h.c, context());
                 }
@@ -34935,8 +34620,8 @@
                         Math.abs(rotation.x - lock.pitch) <= LOCK_ERROR ? lock : null;
                 }
                 function start(c) {
-                    const touch = c.touch, original = touch.execute;
-                    const h = { c, touch, input: c.p.inputs, original, wrapped: null, owned: false, phase: false, next: 0, startedAt: performance.now(), lockTarget: null, lockAt: 0, lockSince: 0, lockUpdates: 0, lockYaw: 0, lockPitch: 0, lockStepOK: false };
+                    const touch = c.touch;
+                    const h = { c, touch, input: c.p.inputs, methodHook: null, owned: false, phase: false, next: 0, startedAt: performance.now(), lockTarget: null, lockAt: 0, lockSince: 0, lockUpdates: 0, lockYaw: 0, lockPitch: 0, lockStepOK: false };
                     const resetLock = () => { h.phase = false; h.next = 0; h.lockTarget = null; h.lockAt = 0; h.lockSince = 0; h.lockUpdates = 0; h.lockStepOK = false; };
                     const observeLock = lock => {
                         if (h.lockTarget !== lock.target || lock.at < h.lockAt || lock.at - h.lockAt > LOCK_MAX_AGE) {
@@ -34958,14 +34643,14 @@
                         }
                         return h.lockUpdates >= 2 && h.lockAt - h.lockSince >= mod.options[DELAY];
                     };
-                    h.wrapped = function (...args) {
+                    h.methodHook = tvHookMethod(touch, 'execute', function (next, args) {
                         if (hook !== h || !same(c, context())) {
                             if (hook === h)
                                 detach();
-                            return original.apply(this, args);
+                            return next.apply(this, args);
                         }
                         const manual = this.leftMB === true || this.rightMB === true || this.fireTouchIdentifier >= 0;
-                        const out = original.apply(this, args);
+                        const out = next.apply(this, args);
                         h.owned = false;
                         if (manual || h.input.leftMB !== false || inventoryActions.rescueActive(c.gw)) {
                             resetLock();
@@ -35009,15 +34694,9 @@
                             h.owned = true;
                         }
                         return out;
-                    };
-                    try {
-                        touch.execute = h.wrapped;
-                        if (touch.execute === h.wrapped)
-                            hook = h;
-                    }
-                    catch (_) {
-                        detach();
-                    }
+                    });
+                    if (h.methodHook)
+                        hook = h;
                 }
                 function suspend() { detach(); session = null; }
                 function poll() {
@@ -35037,7 +34716,7 @@
                         }
                         if (!session)
                             session = { gw, p };
-                        if (hook && hook.touch.execute !== hook.wrapped) {
+                        if (hook && !tvMethodHookLive(hook.methodHook)) {
                             detach();
                             return;
                         }
@@ -35051,16 +34730,14 @@
                         suspend();
                     }
                 }
-                mod = { name: NAME, category: 'Combat', isEnabled: false, options: { [MODE]: ['Auto', 'Tap', 'Hold'], [CPS]: 8, [LOCK]: false, [DELAY]: 50 },
+                mod = manager.createModule({ name: NAME, category: 'Combat', options: { [MODE]: ['Auto', 'Tap', 'Hold'], [CPS]: 8, [LOCK]: false, [DELAY]: 50 },
                     __edgeWantsAim: wantsAim,
-                    enable() { if (this.isEnabled)
-                        return; this.isEnabled = true; detach(); session = null; timer = tvResources.setInterval(poll, 50); poll(); manager.saveSettings?.(); },
-                    disable() { this.isEnabled = false; detach(); session = null; if (timer !== null) {
+                    onEnable() { detach(); session = null; timer = tvResources.setInterval(poll, 50); poll(); },
+                    onDisable() { detach(); session = null; if (timer !== null) {
                         tvResources.clearInterval(timer);
                         timer = null;
-                    } manager._pendingBootEnabled?.delete(NAME); manager.saveSettings?.(); },
-                    toggle() { this.isEnabled ? this.disable() : this.enable(); }, onEnable() { this.enable(); }, onDisable() { this.disable(); },
-                    onRender() { }, onSettingUpdate() { detach(); poll(); } };
+                    } },
+                    onSettingUpdate() { detach(); poll(); } });
                 manager.registerModule(mod);
                 manager.saveSettings?.();
                 manager.mountModuleButton(mod);
@@ -38649,6 +38326,7 @@
             // ===== World modules =====
 
             var ModFastBreak = class extends tvModuleBase {
+                requiresInitialWorld = true;
                 constructor() {
                     super("Fast Break", "World");
                     this.desc = "Breaks blocks faster: holding LMB keeps breaking (chain), 100% speed = instant break (Instabreak).";
@@ -38658,37 +38336,17 @@
                         { type: 'slider', id: 'speed', label: 'Speed', min: 0, max: 100, step: 1 }
                     ];
 
-                    this.TICK_MS = 50;
                     this.SCAN_MS = 1000;
                     this.SWING_MIN_MS = 200;
                     this.GHOST_GUARD_MS = 12;
                     this.SWING_EVENT = 409;
 
-                    this.timer = 0;
                     this.system = null;
-                    this.sysOrig = null;
-                    this.patchedIV = false;
-                    this.patchedMS = false;
-                    this.emitHost = null;
-                    this.emitOrig = null;
-                    this.emitBound = null;
+                    this.properties = [];
+                    this.world = null;
+                    this.nextScan = 0;
+                    this.emitHook = null;
                     this.lastSwingAt = 0;
-                }
-
-                getCtx() {
-                    try {
-                        const stores = resolveGameStores();
-                        if (!stores)
-                            return null;
-                        const gs = stores.get('gameState');
-                        const gw = gs && gs.gameWorld;
-                        if (!gw || !gw.systemsManager || !gw.player)
-                            return null;
-                        return { gs: gs, gw: gw };
-                    }
-                    catch (err) {
-                        return null;
-                    }
                 }
 
                 getSystem(gw) {
@@ -38752,170 +38410,108 @@
                 }
 
                 hookEmitter(gw) {
-                    if (!gw || !gw.eventEmitter)
+                    const emitter = gw?.eventEmitter;
+                    if (tvSameObject(this.emitHook?.system, emitter) && tvMethodHookLive(this.emitHook))
                         return;
-                    const em = gw.eventEmitter;
-                    if (em.emit === this.emitProxy)
+                    this.unhookEmitter();
+                    if (!emitter)
                         return;
-
-                    this.emitOrig = em.emit;
-                    this.emitBound = em.emit.bind(em);
-                    this.emitHost = em;
-
-                    const self = this;
-                    this.emitProxy = function (type) {
-                        if (type === self.SWING_EVENT) {
+                    const mod = this;
+                    this.emitHook = tvHookMethod(emitter, 'emit', function (original, args) {
+                        if (mod.isEnabled && args[0] === mod.SWING_EVENT) {
                             const now = Date.now();
-                            if (now - self.lastSwingAt < self.SWING_MIN_MS)
-                                return undefined;
-                            self.lastSwingAt = now;
+                            if (now - mod.lastSwingAt < mod.SWING_MIN_MS)
+                                return;
+                            mod.lastSwingAt = now;
                         }
-                        return self.emitBound.apply(null, arguments);
-                    };
-
-                    em.emit = this.emitProxy;
+                        return original.apply(this, args);
+                    });
                 }
 
                 unhookEmitter() {
-                    if (this.emitHost && this.emitHost.emit === this.emitProxy) {
-                        this.emitHost.emit = this.emitOrig;
-                    }
-                    this.emitHost = null;
-                    this.emitOrig = null;
-                    this.emitBound = null;
-                    this.emitProxy = null;
+                    tvUnhookMethod(this.emitHook);
+                    this.emitHook = null;
                 }
 
                 unpatch() {
                     this.unhookEmitter();
-                    if (!this.system)
-                        return;
-                    if (this.patchedIV) {
+                    for (const { owner, key, descriptor, getter } of this.properties.splice(0).reverse()) {
                         try {
-                            delete this.system.blockBreakingIntervalMs;
+                            if (Object.getOwnPropertyDescriptor(owner, key)?.get !== getter)
+                                continue;
+                            if (descriptor)
+                                Object.defineProperty(owner, key, descriptor);
+                            else
+                                delete owner[key];
                         }
-                        catch (err) { }
-                    }
-                    if (this.patchedMS) {
-                        try {
-                            delete this.system.miningSpeedMultiplier;
-                        }
-                        catch (err) { }
+                        catch (_) { }
                     }
                     this.system = null;
-                    this.sysOrig = null;
-                    this.patchedIV = false;
-                    this.patchedMS = false;
                 }
 
                 patch(sys) {
                     if (tvSameObject(this.system, sys))
                         return;
                     this.unpatch();
-                    let ivNative = 210;
-                    let msDesc = null;
-                    let msNative = 1;
-                    try {
-                        const proto = Object.getPrototypeOf(sys);
-                        const ivDesc = Object.getOwnPropertyDescriptor(proto, 'blockBreakingIntervalMs');
-                        if (ivDesc && typeof ivDesc.get === 'function')
-                            ivNative = ivDesc.get.call(sys);
-                        msDesc = Object.getOwnPropertyDescriptor(proto, 'miningSpeedMultiplier');
-                        if (msDesc && typeof msDesc.get === 'function')
-                            msNative = msDesc.get.call(sys);
-                    }
-                    catch (err) { }
-
-                    this.sysOrig = { ivNative: ivNative, msNative: msNative, msDesc: msDesc };
-                    const self = this;
-
-                    try {
-                        Object.defineProperty(sys, 'blockBreakingIntervalMs', {
-                            configurable: true,
-                            get: function () {
-                                try {
-                                    return self.getDelayMs();
-                                }
-                                catch (err) {
-                                    return self.sysOrig ? self.sysOrig.ivNative : 210;
-                                }
-                            }
-                        });
-                        this.patchedIV = true;
-                    }
-                    catch (err) { }
-
-                    try {
-                        Object.defineProperty(sys, 'miningSpeedMultiplier', {
-                            configurable: true,
-                            get: function () {
-                                let native = 1;
-                                try {
-                                    if (self.sysOrig && self.sysOrig.msDesc && typeof self.sysOrig.msDesc.get === 'function') {
-                                        native = self.sysOrig.msDesc.get.call(this);
-                                    }
-                                    else if (self.sysOrig) {
-                                        native = self.sysOrig.msNative;
-                                    }
-                                }
-                                catch (err) { }
-                                let d = native * self.getFactor();
-                                if (!(d > 0))
-                                    return 0;
-
-                                const ts = self.getToolStrength(this);
-                                return ts !== null && ts > 1 ? d * ts : d;
-                            }
-                        });
-                        this.patchedMS = true;
-                    }
-                    catch (err) { }
-
+                    const owner = tvRawObject(sys), self = this;
+                    const override = (key, build) => {
+                        try {
+                            const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+                            let native = descriptor;
+                            for (let proto = Object.getPrototypeOf(owner); !native && proto; proto = Object.getPrototypeOf(proto))
+                                native = Object.getOwnPropertyDescriptor(proto, key);
+                            const read = receiver => typeof native?.get === 'function' ? native.get.call(receiver) : native?.value;
+                            const getter = build(read);
+                            Object.defineProperty(owner, key, { configurable: true, enumerable: descriptor?.enumerable ?? false, get: getter });
+                            this.properties.push({ owner, key, descriptor, getter });
+                        }
+                        catch (_) { }
+                    };
+                    override('blockBreakingIntervalMs', read => function () {
+                        try { return self.getDelayMs(); }
+                        catch (_) { return read(this) ?? 210; }
+                    });
+                    override('miningSpeedMultiplier', read => function () {
+                        let native = 1;
+                        try { native = read(this) ?? 1; }
+                        catch (_) { }
+                        const d = native * self.getFactor();
+                        if (!(d > 0))
+                            return 0;
+                        const ts = self.getToolStrength(this);
+                        return ts !== null && ts > 1 ? d * ts : d;
+                    });
                     this.system = sys;
                 }
 
-                tick() {
-                    if (!this.isEnabled) {
+                onRender() {
+                    const gw = tvReadInitialWorld();
+                    if (!tvSameObject(this.world, gw)) {
                         this.onDisable();
+                        this.world = gw;
+                    }
+                    if (!gw)
                         return;
-                    }
-                    const ctx = this.getCtx();
-                    if (!ctx) {
-                        this.timer = tvResources.setTimeout(() => this.tick(), this.SCAN_MS);
-                        return;
-                    }
-                    const gw = ctx.gw;
-                    let alive = false;
-                    try {
-                        alive = !!this.system && tvSameObject(this.getSystem(gw), this.system);
-                    }
-                    catch (err) { }
-                    if (this.system && (!tvSameObject(this.system.gameWorld, gw) || !alive)) {
-                        this.unpatch();
-                    }
-                    if (!this.system) {
+                    const now = performance.now();
+                    if (now >= this.nextScan) {
+                        this.nextScan = now + this.SCAN_MS;
                         const sys = this.getSystem(gw);
-                        if (sys) {
-                            this.patch(sys);
-                            this.hookEmitter(gw);
+                        if (!tvSameObject(this.system, sys)) {
+                            this.unpatch();
+                            if (sys)
+                                this.patch(sys);
                         }
                     }
-                    this.timer = tvResources.setTimeout(() => this.tick(), this.SCAN_MS);
+                    if (this.system)
+                        this.hookEmitter(gw);
                 }
-
-                onEnable() {
-                    this.onDisable();
-                    this.tick();
-                }
-
+                onEnable() { this.onRender(); }
+                onWorldLoading() { this.onDisable(); }
                 onDisable() {
-                    if (this.timer) {
-                        tvResources.clearTimeout(this.timer);
-                        this.timer = 0;
-                    }
                     this.unpatch();
+                    this.world = null;
+                    this.nextScan = 0;
                 }
-
                 onSettingsChange() { }
             };
             return { ModFastBreak };
@@ -39039,6 +38635,9 @@
                     if (notify)
                         window.dispatchEvent(new Event('resize'));
                     return button;
+                },
+                createModule({ name, category, options, ...properties }) {
+                    return Object.assign(new tvModuleBase(name, category, options), { _persistTransitions: true }, properties);
                 },
                 registerModule(mod, { requestBoot = true, savedRecord = undefined } = {}) {
                     if (this._shutdownState)
@@ -39652,12 +39251,14 @@
                     } }, 'after');
                     this.loadSettings();
                     this._registrationReady = true;
-                    let renderWorldLoading;
+                    let renderWorldLoading, renderWorld;
+                    const loadingCleaned = new WeakMap();
                     const runRender = (name, mod) => {
                         if (!mod)
                             return;
                         try {
                             if (!mod.isEnabled) {
+                                loadingCleaned.delete(mod);
                                 switch (name) {
                                     case 'AutoArmor':
                                     case 'Inventory Manager':
@@ -39681,13 +39282,20 @@
                             }
                             if (mod.requiresInitialWorld) {
                                 if (renderWorldLoading === undefined) {
-                                    const world = tvReadGameWorld();
-                                    renderWorldLoading = !!world && !tvWorldInitialReady(world);
+                                    renderWorld = tvReadGameWorld();
+                                    renderWorldLoading = renderWorld ? !tvWorldInitialReady(renderWorld) : null;
                                 }
-                                if (renderWorldLoading) {
-                                    mod.onWorldLoading?.();
+                                if (renderWorldLoading === true || renderWorldLoading === null && typeof mod.onWorldLoading === 'function') {
+                                    if (typeof mod.onWorldLoading === 'function') {
+                                        const cleaned = loadingCleaned.get(mod);
+                                        if (!cleaned || !tvSameObject(cleaned.world, renderWorld) || cleaned.generation !== mod._enableGeneration) {
+                                            mod.onWorldLoading();
+                                            loadingCleaned.set(mod, { world: renderWorld, generation: mod._enableGeneration });
+                                        }
+                                    }
                                     return;
                                 }
+                                loadingCleaned.delete(mod);
                             }
                             const render = mod.onRender;
                             if (render !== tvModuleBase.prototype.onRender)
@@ -39710,6 +39318,7 @@
                         }
                         catch (_) { }
                         renderWorldLoading = undefined;
+                        renderWorld = null;
                         runRender('Aimbot', this.modules.Aimbot);
                         const armor = this.modules.AutoArmor, armorPending = !!armor?._pending;
                         const names = this._renderModules;
@@ -39731,7 +39340,7 @@
 
             class ClientRuntime {
                 constructor() {
-                    this.version = "7.4.19";
+                    this.version = "7.5.3";
                     this._initialized = false;
                     this._renderTimer = null;
                     this.init();
